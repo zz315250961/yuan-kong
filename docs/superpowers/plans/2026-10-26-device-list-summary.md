@@ -30,18 +30,18 @@
 
 Files: `server/linkremote-api/account_sessions.py`, `app.py`, `tests/test_account_sessions.py`.
 Interface: `refresh_session_metadata(conn,user_id,token,body,now)` updates display-only columns for the exact unexpired token/user, with a stable installation UUID guard; heartbeat and existing currentUser use it inside their transaction.
-- [ ] Write HTTP RED tests: legacy current-only enrichment/unchanged credentials, rename without blank erasure or UUID reassignment, currentUser compatibility, GET no inference.
-- [ ] Run focused tests; implement minimal update; run focused GREEN and backend full suite once after final edits.
+- [x] Write HTTP RED tests: legacy current-only enrichment/unchanged credentials, rename without blank erasure or UUID reassignment, currentUser compatibility, GET no inference.
+- [x] Run focused tests; implement minimal update; run focused GREEN and backend full suite once after final edits.
 
 ### Task2: Disclosure/count UI
 
 Files: new `flutter/lib/common/widgets/device_list_disclosure.dart`; modify `account_workspace.dart`, `my_devices.dart`; new `flutter/test/device_list_disclosure_test.dart`, focused workspace tests.
 Interface: `DeviceListDisclosure(count,unit,resetKey,builder(context,visibleCount))`; default limit5, expansion explicit, collapse on changed data scope. Login current row pinned first; original row callbacks stay intact. Embedded remote list uses the same widget; popup keeps bounded scrolling.
-- [ ] Write workspace RED tests for8 rows/default5/count/expand/collapse/current-first, and truthful legacy-name fallback.
-- [ ] Implement disclosure and both integrations; test0/1/5/8 and scope-reset, actual callback target and small-window layout.
-- [ ] Run relevant readonly/navigation tests, targeted analyze, then Flutter full suite once; capture one synthetic production-component batch and at most one necessary correction/confirmation.
+- [x] Write workspace RED tests for8 rows/default5/count/expand/collapse/current-first, and truthful legacy-name fallback.
+- [x] Implement disclosure and both integrations; test0/1/5/8 and scope-reset, actual callback target and small-window layout.
+- [x] Run relevant readonly/navigation tests, targeted analyze, then Flutter full suite once; capture one synthetic production-component batch and at most one necessary correction/confirmation.
 
 ### Task3: Unified review and delivery record
 
-- [ ] One fresh unified reviewer; one author fix pass for Important/Critical; document deferred Minor and boundaries.
-- [ ] Record actual tests/source status and update deployment ledger with backup, preserving other history. Do not report source changes as already installed or deployed.
+- [x] One fresh unified reviewer; one author fix pass for Important/Critical; document deferred Minor and boundaries.
+- [x] Record actual tests/source status and update deployment ledger with backup, preserving other history. Do not report source changes as already installed or deployed.
