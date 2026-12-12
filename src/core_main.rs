@@ -791,7 +791,7 @@ fn import_config(path: &str) {
         return;
     }
     let existing: Config = load_path(Config::file());
-    let has_existing_id = !existing.id.is_empty() || !existing.enc_id.is_empty();
+    let has_existing_id = !existing.id.is_empty() || !existing.is_empty();
     if has_existing_id {
         log::info!("Existing device ID present in target config, preserving ID");
     } else if get_modified_time(&path) > get_modified_time(&Config::file())
