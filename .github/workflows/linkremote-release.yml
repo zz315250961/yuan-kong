@@ -255,6 +255,15 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      - name: Ensure unzip is available for flutter-action
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          & "C:\Program Files\Git\bin\bash.exe" -lc "command -v unzip"
+
       - name: Install flutter
         uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225  # v2.12.0; https://github.com/subosito/flutter-action/issues/277
         with:
@@ -615,8 +624,30 @@ jobs:
           mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
           cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
           cp ./target/aarch64-linux-android/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
+          mkdir -p "${HOME}/.gradle/init.d"
+          cat <<'EOF' > "${HOME}/.gradle/init.d/maven-mirror.gradle"
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+                  }
+              }
+              repositories {
+                  maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+              }
+          }
+          EOF
           pushd flutter
-          flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-arm64 --split-per-abi
+          for attempt in 1 2 3; do
+            if flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-arm64 --split-per-abi; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "flutter build apk failed (attempt ${attempt}), retrying in 15s..."
+            sleep 15
+          done
           mv build/app/outputs/flutter-apk/app-arm64-v8a-${{ matrix.job.reltype }}.apk ../LinkRemote-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
           popd
           mkdir -p signed-apk; pushd signed-apk
