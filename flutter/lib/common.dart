@@ -30,6 +30,7 @@ import 'package:window_size/window_size.dart' as window_size;
 
 import '../consts.dart';
 import 'common/widgets/overlay.dart';
+import 'common/widgets/software_update_action.dart';
 import 'common/mobile_connection_link.dart';
 import 'mobile/pages/file_manager_page.dart';
 import 'mobile/pages/remote_page.dart';
@@ -4153,20 +4154,67 @@ void earlyAssert() {
   assert('\1' == '1');
 }
 
+bool _manualUpdateCheckPending = false;
+Timer? _manualUpdateTimeout;
+
 void checkUpdate() {
   if (!isWeb) {
     // 远控定制：自定义客户端也启用版本检查（指向自建更新源）
     platformFFI.registerEventHandler(
         kCheckSoftwareUpdateFinish, kCheckSoftwareUpdateFinish,
         (Map<String, dynamic> evt) async {
-      if (evt['url'] is String) {
-        stateGlobal.updateUrl.value = evt['url'];
+      _manualUpdateTimeout?.cancel();
+      _manualUpdateTimeout = null;
+      final status = evt['status'] is String ? evt['status'] as String : '';
+      final url = evt['url'] is String ? evt['url'] as String : '';
+      final evtVersion =
+          evt['version'] is String ? evt['version'] as String : '';
+      stateGlobal.updateUrl.value = url;
+      final resolvedVersion = evtVersion.isNotEmpty
+          ? evtVersion
+          : extractVersionFromUpdateUrl(url);
+      stateGlobal.updateVersion.value = resolvedVersion;
+      stateGlobal.updateChecking.value = false;
+      if (status == 'available' || url.isNotEmpty) {
+        stateGlobal.updateHasError.value = false;
+        stateGlobal.updateStatusMessage.value = resolvedVersion.isNotEmpty
+            ? '发现新版本 v$resolvedVersion'
+            : '发现新版本';
+      } else if (status == 'error') {
+        stateGlobal.updateHasError.value = true;
+        stateGlobal.updateStatusMessage.value = '检查更新失败，请稍后重试';
+      } else {
+        stateGlobal.updateHasError.value = false;
+        if (_manualUpdateCheckPending) {
+          stateGlobal.updateStatusMessage.value = '已是最新版本';
+        }
       }
+      _manualUpdateCheckPending = false;
     });
     Timer(const Duration(seconds: 1), () async {
       bind.mainGetSoftwareUpdateUrl();
     });
   }
+}
+
+void requestManualSoftwareUpdateCheck() {
+  if (isWeb || stateGlobal.updateChecking.value) {
+    return;
+  }
+  _manualUpdateCheckPending = true;
+  stateGlobal.updateChecking.value = true;
+  stateGlobal.updateHasError.value = false;
+  stateGlobal.updateStatusMessage.value = '正在检查更新…';
+  _manualUpdateTimeout?.cancel();
+  _manualUpdateTimeout = Timer(const Duration(seconds: 15), () {
+    if (stateGlobal.updateChecking.value) {
+      _manualUpdateCheckPending = false;
+      stateGlobal.updateChecking.value = false;
+      stateGlobal.updateHasError.value = true;
+      stateGlobal.updateStatusMessage.value = '检查更新超时，请检查网络后重试';
+    }
+  });
+  bind.mainSetCommon(key: 'check-software-update', value: '');
 }
 
 // https://github.com/flutter/flutter/issues/153560#issuecomment-2497160535

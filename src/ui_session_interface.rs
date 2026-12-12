@@ -15,7 +15,7 @@ use hbb_common::fs;
 use hbb_common::{
     allow_err,
     config::{Config, LocalConfig, PeerConfig},
-    get_version_number, log,
+    get_protocol_version_number, get_version_number, log,
     message_proto::*,
     rendezvous_proto::ConnType,
     tokio::{
@@ -1812,7 +1812,7 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         if pi.current_display as usize >= pi.displays.len() {
             pi.current_display = 0;
         }
-        if get_version_number(&pi.version) < get_version_number("1.1.10") {
+        if get_protocol_version_number(&pi.version) < get_version_number("1.1.10") {
             self.set_permission("restart", false);
         }
         if self.is_file_transfer() {

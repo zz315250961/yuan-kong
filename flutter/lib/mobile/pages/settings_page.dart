@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/linkremote_about.dart';
+import 'package:flutter_hbb/common/widgets/live_software_update.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -746,38 +747,58 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ],
           ),
         SettingsSection(title: Text(translate("Settings")), tiles: [
-          SettingsTile(
-              title: Text(translate('Check for update')),
-              leading: Icon(Icons.system_update),
-              onPressed: (context) async {
-                showToast(translate('Checking for update...'));
-                bind.mainGetSoftwareUpdateUrl();
-                await Future.delayed(const Duration(seconds: 4));
-                if (!mounted) return;
-                final url = stateGlobal.updateUrl.value;
-                if (url.isEmpty) {
-                  showToast(translate('You are on the latest version'));
-                } else {
-                  final download = await showDialog<bool>(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: Text(translate('New version available')),
-                      content: Text(url),
-                      actions: [
-                        TextButton(
-                            onPressed: () => Navigator.pop(ctx, false),
-                            child: Text(translate('Cancel'))),
-                        TextButton(
-                            onPressed: () => Navigator.pop(ctx, true),
-                            child: Text(translate('Download'))),
-                      ],
-                    ),
-                  );
-                  if (download == true) {
-                    await launchUrl(Uri.parse(url));
+          if (!isWeb && !isIOS)
+            SettingsTile(
+                title: Obx(() {
+                  final checking = stateGlobal.updateChecking.value;
+                  final url = stateGlobal.updateUrl.value;
+                  final newVer = stateGlobal.updateVersion.value;
+                  if (checking) {
+                    return const Text('正在检查更新…');
                   }
-                }
-              }),
+                  if (url.isNotEmpty) {
+                    return Text(newVer.isNotEmpty
+                        ? '更新软件（发现新版本 v$newVer）'
+                        : '更新软件（有可用新版本）');
+                  }
+                  return Text(translate('Check for update'));
+                }),
+                description: Obx(() {
+                  final msg = stateGlobal.updateStatusMessage.value;
+                  return Text(
+                      msg.isNotEmpty ? msg : '当前版本 v$version');
+                }),
+                leading: Obx(() => Icon(
+                      stateGlobal.updateUrl.value.isNotEmpty
+                          ? Icons.system_update_alt
+                          : Icons.system_update,
+                    )),
+                onPressed: (context) async {
+                  final existingUrl = stateGlobal.updateUrl.value;
+                  if (existingUrl.isNotEmpty) {
+                    final download = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: Text(translate('New version available')),
+                        content: Text(existingUrl),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(ctx, false),
+                              child: Text(translate('Cancel'))),
+                          TextButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: Text(translate('Download'))),
+                        ],
+                      ),
+                    );
+                    if (download == true) {
+                      await launchUrl(Uri.parse(existingUrl),
+                          mode: LaunchMode.externalApplication);
+                    }
+                    return;
+                  }
+                  requestManualSoftwareUpdateCheck();
+                }),
           SettingsTile(
               title: Text(translate('Language')),
               leading: Icon(Icons.translate),
@@ -930,7 +951,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               onPressed: (context) => Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => LinkRemoteAboutPage(version: version),
+                  builder: (_) => LinkRemoteAboutPage(
+                    version: version,
+                    updateSection: isWeb || isIOS
+                        ? null
+                        : const LiveSoftwareUpdateCompactButton(),
+                  ),
                 ),
               ),
             ),

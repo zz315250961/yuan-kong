@@ -272,10 +272,6 @@ impl Encoder {
             .unwrap_or((PreferCodec::Auto.into(), 0));
         let preference = most_frequent.enum_value_or(PreferCodec::Auto);
 
-        // 远控定制：安卓走 Kotlin MediaCodec 直连 H.264 硬编路径
-        #[cfg(target_os = "android")]
-        let preference = PreferCodec::H264;
-
         // auto: h265 > h264 > av1/vp9/vp8
         let av1_test = Config::get_option(hbb_common::config::keys::OPTION_AV1_TEST) != "N";
         let mut auto_codec = if av1_useable && av1_test {
@@ -992,7 +988,8 @@ pub fn codec_thread_num(limit: usize) -> usize {
     let info;
     let mut s = System::new();
     s.refresh_memory();
-    let memory = s.available_memory() / 1024 / 1024 / 1024;
+    let memory_mb = s.available_memory() / 1024 / 1024;
+    let memory_threads = ((memory_mb as usize) / 256).max(if memory_mb >= 512 { 2 } else { 1 });
     #[cfg(windows)]
     {
         res = 0;
@@ -1013,7 +1010,7 @@ pub fn codec_thread_num(limit: usize) -> usize {
         res = (((max as f64) - avg.one) * 0.5).round() as usize;
     }
     res = std::cmp::min(res, max / 2);
-    res = std::cmp::min(res, memory as usize / 2);
+    res = std::cmp::min(res, memory_threads);
     //  Use common thread count
     res = match res {
         _ if res >= 64 => 64,
@@ -1040,7 +1037,7 @@ pub fn codec_thread_num(limit: usize) -> usize {
         None => true,
     };
     if log {
-        log::info!("cpu num: {max}, {info}, available memory: {memory}G, codec thread: {res}");
+        log::info!("cpu num: {max}, {info}, available memory: {memory_mb}MB, codec thread: {res}");
         *THREAD_LOG_TIME.lock().unwrap() = Some(Instant::now());
     }
     res

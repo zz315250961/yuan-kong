@@ -22,10 +22,12 @@ class LinkRemoteAboutPage extends StatelessWidget {
     super.key,
     required this.version,
     this.openSource = launchUrl,
+    this.updateSection,
   });
 
   final String version;
   final Future<bool> Function(Uri) openSource;
+  final Widget? updateSection;
 
   Future<void> _openSource(BuildContext context) async {
     bool opened;
@@ -57,6 +59,10 @@ class LinkRemoteAboutPage extends StatelessWidget {
                     style: Theme.of(context).textTheme.headlineSmall),
                 const SizedBox(height: 8),
                 Text('版本：$version'),
+                if (updateSection != null) ...[
+                  const SizedBox(height: 16),
+                  updateSection!,
+                ],
                 const SizedBox(height: 24),
                 const Text('本软件基于 RustDesk 社区项目，遵循 GNU AGPL v3.0。'
                     '原作者版权及第三方许可仍然适用；LinkRemote 品牌不代表上游认可。'),

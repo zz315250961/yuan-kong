@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/software_update_action.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -11,17 +12,20 @@ final _isExtracting = false.obs;
 
 void handleUpdate(String releasePageUrl) {
   _isExtracting.value = false;
-  String downloadUrl = releasePageUrl.replaceAll('tag', 'download');
-  String version = downloadUrl.substring(downloadUrl.lastIndexOf('/') + 1);
-  final String downloadFile =
-      bind.mainGetCommonSync(key: 'download-file-$version');
-  if (downloadFile.startsWith('error:')) {
-    final error = downloadFile.replaceFirst('error:', '');
+  final isMsiInstalled =
+      bind.mainGetCommonSync(key: 'is-msi-installed') == 'true';
+  final downloadUrl = resolveDesktopUpdateDownloadUrl(
+    releasePageUrl,
+    isWindows: isWindows,
+    isMsiInstalled: isMsiInstalled,
+    fallbackDownloadFile: (v) => bind.mainGetCommonSync(key: 'download-file-$v'),
+  );
+  if (downloadUrl.startsWith('error:')) {
+    final error = downloadUrl.replaceFirst('error:', '');
     msgBox(gFFI.sessionId, 'custom-nocancel-nook-hasclose', 'Error', error,
         releasePageUrl, gFFI.dialogManager);
     return;
   }
-  downloadUrl = '$downloadUrl/$downloadFile';
 
   SimpleWrapper downloadId = SimpleWrapper('');
   SimpleWrapper<VoidCallback> onCanceled = SimpleWrapper(() {});

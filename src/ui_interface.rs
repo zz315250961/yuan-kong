@@ -246,7 +246,11 @@ pub fn get_builtin_option(key: &str) -> String {
 
 #[inline]
 pub fn set_local_option(key: String, value: String) {
-    LocalConfig::set_option(key.clone(), value);
+    let sync_same_account = key == "access_token";
+    LocalConfig::set_option(key, value.clone());
+    if sync_same_account {
+        set_option("same-account-token".to_owned(), value);
+    }
 }
 
 /// Resolve relative avatar path (e.g. "/avatar/xxx") to absolute URL
@@ -748,13 +752,13 @@ pub fn current_is_wayland() -> bool {
 
 #[inline]
 pub fn get_new_version() -> String {
-    (*SOFTWARE_UPDATE_URL
-        .lock()
-        .unwrap()
-        .rsplit('/')
-        .next()
-        .unwrap_or(""))
-    .to_string()
+    let url = SOFTWARE_UPDATE_URL.lock().unwrap().clone();
+    let extracted = crate::common::extract_version_from_url(&url);
+    if !extracted.is_empty() {
+        extracted
+    } else {
+        url.rsplit('/').next().unwrap_or("").to_string()
+    }
 }
 
 #[inline]

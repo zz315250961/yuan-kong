@@ -1474,7 +1474,7 @@ impl<T: InvokeUiSession> Remote<T> {
         if self.peer_info.support_view_camera {
             return true;
         }
-        if hbb_common::get_version_number(&peer_version) < hbb_common::get_version_number("1.3.9")
+        if hbb_common::get_protocol_version_number(&peer_version) < hbb_common::get_version_number("1.3.9")
             && (peer_platform == "Windows" || peer_platform == "Linux")
         {
             self.handler.msgbox(
@@ -1493,7 +1493,7 @@ impl<T: InvokeUiSession> Remote<T> {
         if self.peer_info.support_terminal {
             return true;
         }
-        if hbb_common::get_version_number(&peer_version) < hbb_common::get_version_number("1.4.1") {
+        if hbb_common::get_protocol_version_number(&peer_version) < hbb_common::get_version_number("1.4.1") {
             self.handler.msgbox(
                 "error",
                 "Remote terminal not supported",

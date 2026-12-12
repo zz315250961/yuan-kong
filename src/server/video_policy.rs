@@ -40,6 +40,9 @@ pub fn next_fps(current: u32, user_cap: u32, tier: NetworkTier, recovery_ready: 
     let cap = user_cap.clamp(MIN_FPS, MAX_FPS);
     let next = match tier {
         NetworkTier::Good if recovery_ready => current.saturating_add(5),
+        NetworkTier::Stable if recovery_ready && current < INITIAL_FPS => {
+            current.saturating_add(5).min(INITIAL_FPS)
+        }
         NetworkTier::Good | NetworkTier::Stable => current,
         NetworkTier::Congested => current.min(cap.saturating_mul(3) / 4),
         NetworkTier::Severe => current.min(cap / 2),
@@ -49,15 +52,17 @@ pub fn next_fps(current: u32, user_cap: u32, tier: NetworkTier, recovery_ready: 
 
 pub fn ratio_multiplier(tier: NetworkTier, dynamic_screen: bool) -> f32 {
     match (tier, dynamic_screen) {
-        (NetworkTier::Good, true) => 1.10,
-        (NetworkTier::Good, false) | (NetworkTier::Stable, _) => 1.0,
+        (NetworkTier::Good, true) => 1.15,
+        (NetworkTier::Good, false) => 1.05,
+        (NetworkTier::Stable, true) => 1.03,
+        (NetworkTier::Stable, false) => 1.0,
         (NetworkTier::Congested, _) => 0.85,
-        (NetworkTier::Severe, _) => 0.70,
+        (NetworkTier::Severe, _) => 0.72,
     }
 }
 
 pub fn capture_half_scale(quality: Quality) -> bool {
-    !matches!(quality, Quality::Best)
+    matches!(quality, Quality::Low)
 }
 
 #[cfg(test)]
@@ -102,10 +107,25 @@ mod tests {
     }
 
     #[test]
+    fn stable_tier_recovers_fps_up_to_initial_baseline() {
+        assert_eq!(next_fps(15, 60, NetworkTier::Stable, false), 15);
+        assert_eq!(next_fps(15, 60, NetworkTier::Stable, true), 20);
+        assert_eq!(next_fps(28, 60, NetworkTier::Stable, true), INITIAL_FPS);
+        assert_eq!(next_fps(30, 60, NetworkTier::Stable, true), 30);
+    }
+
+    #[test]
+    fn static_screen_recovers_bitrate_under_good_network() {
+        assert!(ratio_multiplier(NetworkTier::Good, false) > 1.0);
+        assert!(ratio_multiplier(NetworkTier::Good, true) > ratio_multiplier(NetworkTier::Good, false));
+        assert!(ratio_multiplier(NetworkTier::Stable, true) > 1.0);
+    }
+
+    #[test]
     fn quality_maps_to_android_capture_scale() {
         assert!(!capture_half_scale(Quality::Best));
-        assert!(capture_half_scale(Quality::Balanced));
+        assert!(!capture_half_scale(Quality::Balanced));
         assert!(capture_half_scale(Quality::Low));
-        assert!(capture_half_scale(Quality::Custom(1.0)));
+        assert!(!capture_half_scale(Quality::Custom(1.0)));
     }
 }

@@ -886,6 +886,7 @@ async fn direct_server(server: ServerPtr) {
             }
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
                 stream.set_nodelay(true).ok();
+                hbb_common::tcp::enable_tcp_keepalive(&stream);
                 log::info!("direct access from {}", addr);
                 let local_addr = stream
                     .local_addr()

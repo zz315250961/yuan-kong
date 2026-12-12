@@ -54,13 +54,9 @@ impl UserDelay {
         if len > 0 {
             let avg_delay = self.delay_history.iter().sum::<u32>() / len as u32;
 
-            // If RTT is available, subtract it from average delay to get actual network latency
+            // If RTT is available, subtract it from average delay to get actual queuing latency
             if let Some(rtt) = self.rtt_calculator.get_rtt() {
-                if avg_delay > rtt {
-                    avg_delay - rtt
-                } else {
-                    avg_delay
-                }
+                avg_delay.saturating_sub(rtt)
             } else {
                 avg_delay
             }
@@ -260,7 +256,7 @@ impl VideoQoS {
             let delay = delay.max(10);
             user.delay.add_delay(delay);
             let tier = classify_delay(user.delay.avg_delay().max(10));
-            if tier == NetworkTier::Good {
+            if tier == NetworkTier::Good || (tier == NetworkTier::Stable && self.fps < INIT_FPS) {
                 user.delay.increase_fps_count += 1;
             } else {
                 user.delay.increase_fps_count = 0;
@@ -431,15 +427,15 @@ impl VideoQoS {
                 min.max(BR_MIN)
             }
             Quality::Balanced => {
-                let mut min = (BR_BALANCED / 2.0).min(0.4);
+                let mut min = (BR_BALANCED / 1.5).max(0.45);
                 if let Some(ratio_1mbps) = ratio_1mbps {
                     if min > ratio_1mbps {
                         min = ratio_1mbps;
                     }
                 }
-                min.max(BR_MIN_HIGH_RESOLUTION)
+                min.max(0.25)
             }
-            Quality::Low => BR_MIN_HIGH_RESOLUTION,
+            Quality::Low => 0.25,
             Quality::Custom(_) => BR_MIN_HIGH_RESOLUTION,
         };
         let max = target_ratio * MAX_BR_MULTIPLE;
@@ -615,20 +611,35 @@ mod tests {
     }
 
     #[test]
-    fn best_quality_changes_capture_to_full_resolution() {
+    fn relay_zero_queuing_delay_does_not_trap_good_recovery() {
         let mut qos = connected_qos();
-        assert!(qos.capture_half_scale());
-        assert!(qos.user_image_quality(7, ImageQuality::Best.value()));
-        assert!(!qos.capture_half_scale());
-        assert!(!qos.user_image_quality(7, ImageQuality::Best.value()));
+        for _ in 0..10 {
+            qos.user_network_delay(7, 120);
+        }
+        assert_eq!(qos.network_tier(), NetworkTier::Good);
+        let before = qos.fps();
+        for _ in 0..3 {
+            qos.user_network_delay(7, 120);
+        }
+        assert!(qos.fps() > before);
     }
 
     #[test]
-    fn removing_latest_best_user_restores_balanced_scale() {
+    fn low_quality_uses_half_scale_and_balanced_keeps_full_resolution() {
+        let mut qos = connected_qos();
+        assert!(!qos.capture_half_scale());
+        assert!(qos.user_image_quality(7, ImageQuality::Low.value()));
+        assert!(qos.capture_half_scale());
+        assert!(qos.user_image_quality(7, ImageQuality::Balanced.value()));
+        assert!(!qos.capture_half_scale());
+    }
+
+    #[test]
+    fn removing_latest_balanced_user_restores_low_scale() {
         let mut qos = connected_qos();
         qos.on_connection_open(8);
-        qos.user_image_quality(7, ImageQuality::Balanced.value());
-        qos.user_image_quality(8, ImageQuality::Best.value());
+        qos.user_image_quality(7, ImageQuality::Low.value());
+        qos.user_image_quality(8, ImageQuality::Balanced.value());
         assert!(!qos.capture_half_scale());
         assert!(qos.on_connection_close(8));
         assert!(qos.capture_half_scale());

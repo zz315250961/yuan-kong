@@ -2300,7 +2300,7 @@ pub fn query_onlines(ids: Vec<String>) {
 }
 
 pub fn version_to_number(v: String) -> SyncReturn<i64> {
-    SyncReturn(hbb_common::get_version_number(&v))
+    SyncReturn(hbb_common::get_protocol_version_number(&v))
 }
 
 pub fn option_synced() -> bool {
@@ -2868,20 +2868,36 @@ pub fn main_get_common(key: String) -> String {
                     format!("error:{}", e)
                 }
             }
+        } else if key == "is-msi-installed" {
+            #[cfg(target_os = "windows")]
+            return if crate::platform::windows::is_msi_installed().unwrap_or(false)
+                && !crate::common::is_custom_client()
+            {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            };
+            #[cfg(not(target_os = "windows"))]
+            return "false".to_owned();
         } else if key.starts_with("download-file-") {
             let _version = key.replace("download-file-", "");
+            let _prefix = if crate::common::get_app_name().eq_ignore_ascii_case("LinkRemote") {
+                "LinkRemote"
+            } else {
+                "rustdesk"
+            };
             #[cfg(target_os = "windows")]
             return match (
                 crate::platform::windows::is_msi_installed(),
                 crate::common::is_custom_client(),
             ) {
                 (Ok(true), false) => match crate::platform::windows::release_arch_suffix() {
-                    Some(arch) => format!("rustdesk-{_version}-{arch}.msi"),
+                    Some(arch) => format!("{_prefix}-{_version}-{arch}.msi"),
                     None => "error:unsupported".to_owned(),
                 },
                 (Ok(true), true) | (Ok(false), _) => {
                     match crate::platform::windows::release_arch_suffix() {
-                        Some(arch) => format!("rustdesk-{_version}-{arch}.exe"),
+                        Some(arch) => format!("{_prefix}-{_version}-{arch}.exe"),
                         None => "error:unsupported".to_owned(),
                     }
                 }
@@ -2893,9 +2909,9 @@ pub fn main_get_common(key: String) -> String {
             #[cfg(target_os = "macos")]
             {
                 return if cfg!(target_arch = "x86_64") {
-                    format!("rustdesk-{_version}-x86_64.dmg")
+                    format!("{_prefix}-{_version}-x86_64.dmg")
                 } else if cfg!(target_arch = "aarch64") {
-                    format!("rustdesk-{_version}-aarch64.dmg")
+                    format!("{_prefix}-{_version}-aarch64.dmg")
                 } else {
                     "error:unsupported".to_owned()
                 };
@@ -3017,6 +3033,8 @@ pub fn main_set_common(_key: String, _value: String) {
         crate::hbbs_http::downloader::remove(&_value);
     } else if _key == "cancel-downloader" {
         crate::hbbs_http::downloader::cancel(&_value);
+    } else if _key == "check-software-update" {
+        crate::common::check_software_update_manual();
     }
 
     #[cfg(target_os = "linux")]

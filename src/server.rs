@@ -181,6 +181,7 @@ async fn accept_connection_(
     log::info!("Server listening on: {}", &listener.local_addr()?);
     if let Ok((stream, addr)) = timeout(CONNECT_TIMEOUT, listener.accept()).await? {
         stream.set_nodelay(true).ok();
+        hbb_common::tcp::enable_tcp_keepalive(&stream);
         let stream_addr = stream.local_addr()?;
         create_tcp_connection(
             server,

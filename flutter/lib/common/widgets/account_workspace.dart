@@ -23,7 +23,8 @@ class AccountWorkspace extends StatelessWidget {
       required this.onRefresh,
       required this.onRevoke,
       required this.remoteDevices,
-      this.onSettings});
+      this.onSettings,
+      this.softwareUpdateSection});
   final String accountLabel;
   final List<AccountLoginSession> sessions;
   final bool loading;
@@ -38,6 +39,7 @@ class AccountWorkspace extends StatelessWidget {
   final ValueChanged<AccountLoginSession> onRevoke;
   final VoidCallback? onSettings;
   final Widget remoteDevices;
+  final Widget? softwareUpdateSection;
 
   Widget _section(BuildContext context, String title, List<Widget> children,
           {Widget? action}) =>
@@ -244,6 +246,10 @@ class AccountWorkspace extends StatelessWidget {
                                             trailing:
                                                 const Icon(Icons.chevron_right),
                                             onTap: onSettings))),
+                              if (softwareUpdateSection != null)
+                                Padding(
+                                    padding: const EdgeInsets.only(top: 12),
+                                    child: softwareUpdateSection!),
                             ]))))));
   }
 

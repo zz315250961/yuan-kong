@@ -8,7 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/common/widgets/my_devices.dart';
+import 'package:flutter_hbb/common/widgets/live_software_update.dart';
 import 'package:flutter_hbb/common/widgets/remote_home_layout.dart';
+import 'package:flutter_hbb/common/widgets/software_update_action.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
@@ -121,6 +123,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         },
       ),
       buildPluginEntry(),
+      if (!isWeb)
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: LiveSoftwareUpdateCompactButton(),
+        ),
     ];
     if (isIncomingOnly) {
       children.addAll([
@@ -481,29 +488,28 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget buildHelpCards(String updateUrl) {
     if (!bind.isCustomClient() &&
         updateUrl.isNotEmpty &&
-        !isCardClosed &&
-        bind.mainUriPrefixSync().contains('rustdesk')) {
+        !isCardClosed) {
       final isToUpdate = (isWindows || isMacOS) && bind.mainIsInstalled();
       String btnText = isToUpdate ? 'Update' : 'Download';
       GestureTapCallback onPressed = () async {
-        final Uri url = Uri.parse('http://8.133.168.136/');
-        await launchUrl(url);
+        final Uri url = Uri.parse(
+            updateUrl.isNotEmpty ? updateUrl : 'https://zperme.top/');
+        await launchUrl(url, mode: LaunchMode.externalApplication);
       };
       if (isToUpdate) {
         onPressed = () {
           handleUpdate(updateUrl);
         };
       }
+      final newVer = bind.mainGetNewVersion();
       return buildInstallCard(
           "Status",
-          "${translate("new-version-of-{${bind.mainGetAppNameSync()}}-tip")} (${bind.mainGetNewVersion()}).",
+          "${translate("new-version-of-{${bind.mainGetAppNameSync()}}-tip")} ($newVer).",
           btnText,
           onPressed,
           closeButton: true,
           help: isToUpdate ? 'Changelog' : null,
-          link: isToUpdate
-              ? 'https://github.com/zz315250961/yuan-kong/releases/tag/${bind.mainGetNewVersion()}'
-              : null);
+          link: isToUpdate ? formatReleaseChangelogUrl(newVer) : null);
     }
     if (systemError.isNotEmpty) {
       return buildInstallCard("", systemError, "", () {});

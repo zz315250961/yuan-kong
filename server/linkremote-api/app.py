@@ -202,6 +202,24 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_tokens_user ON tokens(user_id)"
         )
         conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS same_account_tickets (
+                ticket     TEXT PRIMARY KEY,
+                user_id    INTEGER NOT NULL,
+                target_id  TEXT NOT NULL,
+                challenge  TEXT NOT NULL,
+                salt       TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_same_account_tickets_user "
+            "ON same_account_tickets(user_id, created_at)"
+        )
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_codes_email_purpose "
             "ON verification_codes(email, purpose)"
         )
@@ -450,12 +468,16 @@ _rate_hits: dict[str, list[float]] = {}
 _session_revoke_attempts = account_sessions.RevokeAttemptLimiter()
 
 
-def rate_limited(key: str) -> bool:
+SAME_ACCOUNT_TICKET_TTL_SECONDS = 60
+SAME_ACCOUNT_MAX_TICKETS_PER_USER = 20
+
+
+def rate_limited(key: str, limit: int = MAX_ATTEMPTS_PER_MINUTE) -> bool:
     """Return True if the request should be rejected (over limit)."""
     now = time.time()
     with _rate_lock:
         hits = [t for t in _rate_hits.get(key, []) if now - t < 60]
-        if len(hits) >= MAX_ATTEMPTS_PER_MINUTE:
+        if len(hits) >= limit:
             _rate_hits[key] = hits
             return True
         hits.append(now)
@@ -972,6 +994,96 @@ class Handler(BaseHTTPRequestHandler):
             )
         self._send_json({"total": len(data), "data": data})
 
+    def handle_same_account_issue(self):
+        """同账号免密连接：控制端为同一账号已登记目标设备申请一次性短效票据。"""
+        user = self._auth_user()
+        if user is None:
+            return self._error(401, "登录已失效，请重新登录")
+        if rate_limited(f"same_account_issue:{user['id']}", limit=30):
+            return self._error(429, "操作过于频繁，请稍后再试")
+        body = self._read_body()
+        target_id = body_text(body, "target_id").replace(" ", "").strip()
+        challenge = body_text(body, "challenge").strip()
+        salt = body_text(body, "salt").strip()
+        if (
+            not target_id
+            or len(target_id) > 128
+            or not challenge
+            or len(challenge) > 256
+            or not salt
+            or len(salt) > 256
+        ):
+            return self._error(400, "同账号认证参数无效")
+        now = now_iso()
+        expires_at = expires_in_iso(SAME_ACCOUNT_TICKET_TTL_SECONDS)
+        with db_connect() as conn:
+            conn.execute("DELETE FROM same_account_tickets WHERE expires_at <= ?", (now,))
+            owned = conn.execute(
+                "SELECT 1 FROM devices WHERE user_id = ? AND REPLACE(TRIM(id), ' ', '') = ? LIMIT 1",
+                (user["id"], target_id),
+            ).fetchone()
+            if owned is None:
+                return self._send_json({"allowed": False})
+            ticket = secrets.token_urlsafe(32)
+            conn.execute(
+                "INSERT INTO same_account_tickets (ticket, user_id, target_id, challenge, salt, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (ticket, user["id"], target_id, challenge, salt, now, expires_at),
+            )
+            conn.execute(
+                """
+                DELETE FROM same_account_tickets
+                WHERE user_id = ? AND ticket NOT IN (
+                    SELECT ticket FROM same_account_tickets
+                    WHERE user_id = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?
+                )
+                """,
+                (user["id"], user["id"], SAME_ACCOUNT_MAX_TICKETS_PER_USER),
+            )
+        self._send_json({"allowed": True, "ticket": ticket})
+
+    def handle_same_account_verify(self):
+        """同账号免密连接：被控端用自身有效登录态原子核销一次性票据。"""
+        user = self._auth_user()
+        if user is None:
+            return self._error(401, "登录已失效，请重新登录")
+        body = self._read_body()
+        ticket = body_text(body, "ticket").strip()
+        target_id = body_text(body, "target_id").replace(" ", "").strip()
+        challenge = body_text(body, "challenge").strip()
+        salt = body_text(body, "salt").strip()
+        if (
+            not ticket
+            or len(ticket) > 256
+            or not target_id
+            or len(target_id) > 128
+            or not challenge
+            or len(challenge) > 256
+            or not salt
+            or len(salt) > 256
+        ):
+            return self._send_json({"verified": False})
+        now = now_iso()
+        matched = False
+        with db_connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM same_account_tickets WHERE expires_at <= ?", (now,))
+            row = conn.execute(
+                "SELECT * FROM same_account_tickets WHERE ticket = ?", (ticket,)
+            ).fetchone()
+            if row is not None:
+                conn.execute("DELETE FROM same_account_tickets WHERE ticket = ?", (ticket,))
+                matched = (
+                    row["expires_at"] > now
+                    and row["user_id"] == user["id"]
+                    and hmac.compare_digest(row["target_id"], target_id)
+                    and hmac.compare_digest(row["challenge"], challenge)
+                    and hmac.compare_digest(row["salt"], salt)
+                )
+        self._send_json({"verified": bool(matched)})
+
     def handle_delete_device(self, uuid):
         """删除当前账号下的设备记录。"""
         user = self._auth_user()
@@ -1079,6 +1191,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_login_options()
         if path == "/api/peers" and method == "GET":
             return self.handle_peers()
+        if path == "/api/same-account-auth/issue" and method == "POST":
+            return self.handle_same_account_issue()
+        if path == "/api/same-account-auth/verify" and method == "POST":
+            return self.handle_same_account_verify()
         if path == "/api/sessions" and method == "GET":
             return self.handle_sessions()
         if path.startswith("/api/sessions/") and path.endswith("/revoke") and method == "POST":

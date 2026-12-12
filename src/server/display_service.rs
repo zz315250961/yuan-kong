@@ -5,7 +5,7 @@ use crate::platform::linux::is_x11;
 #[cfg(windows)]
 use crate::virtual_display_manager;
 #[cfg(windows)]
-use hbb_common::get_version_number;
+use hbb_common::{get_protocol_version_number, get_version_number};
 use hbb_common::protobuf::MessageField;
 use scrap::Display;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -295,7 +295,7 @@ pub fn capture_cursor_embedded() -> bool {
 #[cfg(windows)]
 pub fn is_privacy_mode_mag_supported() -> bool {
     return *IS_CAPTURER_MAGNIFIER_SUPPORTED
-        && get_version_number(&crate::VERSION) > get_version_number("1.1.9");
+        && get_protocol_version_number(&crate::VERSION) > get_version_number("1.1.9");
 }
 
 pub fn new() -> GenericService {

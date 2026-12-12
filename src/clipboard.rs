@@ -532,14 +532,15 @@ impl ClipboardContext {
 }
 
 pub fn is_support_multi_clipboard(peer_version: &str, peer_platform: &str) -> bool {
-    use hbb_common::get_version_number;
-    if get_version_number(peer_version) < get_version_number("1.3.0") {
+    use hbb_common::{get_protocol_version_number, get_version_number};
+    let peer_ver = get_protocol_version_number(peer_version);
+    if peer_ver < get_version_number("1.3.0") {
         return false;
     }
     if ["", &hbb_common::whoami::Platform::Ios.to_string()].contains(&peer_platform) {
         return false;
     }
-    if "Android" == peer_platform && get_version_number(peer_version) < get_version_number("1.3.3")
+    if "Android" == peer_platform && peer_ver < get_version_number("1.3.3")
     {
         return false;
     }

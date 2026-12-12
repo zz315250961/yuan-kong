@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../common.dart';
 import '../../common/widgets/account_workspace.dart';
+import '../../common/widgets/live_software_update.dart';
 import '../../common/widgets/login.dart';
 import '../../common/widgets/my_devices.dart';
 import '../../models/account_login_session.dart';
@@ -130,5 +131,6 @@ class _DesktopMyPageState extends State<DesktopMyPage> {
             ]),
         onSettings:
             bind.isDisableSettings() ? null : DesktopTabPage.onAddSetting,
+        softwareUpdateSection: isWeb ? null : const LiveSoftwareUpdateCard(),
       );
 }

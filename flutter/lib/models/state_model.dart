@@ -26,6 +26,10 @@ class StateGlobal {
   final isPortrait = false.obs;
 
   final updateUrl = ''.obs;
+  final updateVersion = ''.obs;
+  final updateChecking = false.obs;
+  final updateStatusMessage = ''.obs;
+  final updateHasError = false.obs;
 
   String _inputSource = '';
 

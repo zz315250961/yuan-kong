@@ -37,7 +37,7 @@ use hbb_common::{
     },
     fs::{self, can_enable_overwrite_detection, JobType},
     futures::{SinkExt, StreamExt},
-    get_time, get_version_number,
+    get_protocol_version_number, get_time, get_version_number,
     message_proto::{option_message::BoolOption, permission_info::Permission},
     password_security::{self as password, ApproveMode},
     sha2::{Digest, Sha256},
@@ -453,7 +453,7 @@ const TEST_DELAY_TIMEOUT: Duration = Duration::from_secs(1);
 const SEC30: Duration = Duration::from_secs(30);
 const H1: Duration = Duration::from_secs(3600);
 const MILLI1: Duration = Duration::from_millis(1);
-const SEND_TIMEOUT_VIDEO: u64 = 12_000;
+const SEND_TIMEOUT_VIDEO: u64 = 25_000;
 const SEND_TIMEOUT_OTHER: u64 = SEND_TIMEOUT_VIDEO * 10;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -2204,7 +2204,7 @@ impl Connection {
                 && raii::AuthedConnID::non_port_forward_conn_count() == 1
                 && sessions.len() > 1
                 && sessions.iter().any(|e| e.sid == current_sid)
-                && get_version_number(&self.lr.version) >= get_version_number("1.2.4")
+                && get_protocol_version_number(&self.lr.version) >= get_version_number("1.2.4")
             {
                 pi.windows_sessions = Some(WindowsSessions {
                     sessions,
@@ -2856,8 +2856,13 @@ impl Connection {
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
+            let is_same_account_attempt =
+                lr.password.starts_with(crate::common::SAME_ACCOUNT_AUTH_PREFIX);
+
             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
-                || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
+                || (password::approve_mode() == ApproveMode::Both
+                    && !password::has_valid_password()
+                    && !is_same_account_attempt)
             {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
@@ -2867,13 +2872,47 @@ impl Connection {
                     }
                 }
                 self.try_start_cm(lr.my_id, lr.my_name, false);
-                if hbb_common::get_version_number(&lr.version)
+                if hbb_common::get_protocol_version_number(&lr.version)
                     >= hbb_common::get_version_number("1.2.0")
                 {
                     self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
                         .await;
                 }
                 return true;
+            } else if is_same_account_attempt {
+                let api_server = crate::get_api_server(
+                    Config::get_option("api-server"),
+                    Config::get_option("custom-rendezvous-server"),
+                );
+                let verified = crate::common::verify_same_account_auth_ticket(
+                    &api_server,
+                    &lr.password,
+                    &Config::get_id(),
+                    &self.hash.challenge,
+                    &self.hash.salt,
+                )
+                .await;
+                if verified {
+                    if err_msg.is_empty() {
+                        #[cfg(target_os = "linux")]
+                        self.linux_headless_handle.wait_desktop_cm_ready().await;
+                        if !self.send_logon_response_and_keep_alive().await {
+                            return false;
+                        }
+                        self.try_start_cm(lr.my_id, lr.my_name, self.authorized);
+                    } else {
+                        self.send_login_error(err_msg).await;
+                    }
+                } else if err_msg.is_empty() {
+                    self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
+                        .await;
+                    self.try_start_cm(lr.my_id, lr.my_name, false);
+                } else {
+                    self.send_login_error(
+                        crate::client::LOGIN_MSG_DESKTOP_SESSION_NOT_READY_PASSWORD_EMPTY,
+                    )
+                    .await;
+                }
             } else if self.is_recent_session(false) {
                 if err_msg.is_empty() {
                     #[cfg(target_os = "linux")]
@@ -3434,7 +3473,7 @@ impl Connection {
                                 match job_type {
                                     JobType::Generic => {
                                         let od = can_enable_overwrite_detection(
-                                            get_version_number(&self.lr.version),
+                                            get_protocol_version_number(&self.lr.version),
                                         );
                                         if crate::common::need_fs_cm_send_files() {
                                             // Delegate file reading to CM on Windows
@@ -3498,9 +3537,9 @@ impl Connection {
                                 // client to server
                                 // note: 1.1.10 introduced identical file detection, which breaks original logic of send/recv files
                                 // whenever got send/recv request, check peer version to ensure old version of rustdesk
-                                let od = can_enable_overwrite_detection(get_version_number(
-                                    &self.lr.version,
-                                ));
+                                let od = can_enable_overwrite_detection(
+                                    get_protocol_version_number(&self.lr.version),
+                                );
                                 self.send_fs(ipc::FS::NewWrite {
                                     path: r.path.clone(),
                                     id: r.id,
@@ -4812,7 +4851,7 @@ impl Connection {
             }
         }
         // For compatibility with old versions ( < 1.2.4 ).
-        if hbb_common::get_version_number(&self.lr.version)
+        if hbb_common::get_protocol_version_number(&self.lr.version)
             < hbb_common::get_version_number("1.2.4")
         {
             if let Ok(q) = o.privacy_mode.enum_value() {

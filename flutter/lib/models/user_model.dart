@@ -134,6 +134,7 @@ class UserModel {
       await updateOtherModels();
       return;
     }
+    unawaited(bind.mainSetOption(key: 'same-account-token', value: token));
     _updateLocalUserInfo();
     final url = await bind.mainGetApiServer();
     final body = (await _readAccountDevice()).toJson();
@@ -215,6 +216,7 @@ class UserModel {
     _deviceHeartbeat = null;
     deviceSyncError.value = '';
     await bind.mainSetLocalOption(key: 'access_token', value: '');
+    await bind.mainSetOption(key: 'same-account-token', value: '');
     await bind.mainSetLocalOption(key: 'user_info', value: '');
     if (resetOther) {
       await gFFI.abModel.reset();

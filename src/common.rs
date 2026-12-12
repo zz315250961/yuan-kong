@@ -21,7 +21,7 @@ use hbb_common::{
     },
     futures::future::join_all,
     futures_util::future::poll_fn,
-    get_version_number, log,
+    get_protocol_version_number, get_version_number, log,
     message_proto::*,
     protobuf::{Enum, Message as _},
     rendezvous_proto::*,
@@ -140,7 +140,7 @@ pub fn set_server_running(b: bool) {
 
 #[inline]
 pub fn is_support_multi_ui_session(ver: &str) -> bool {
-    is_support_multi_ui_session_num(hbb_common::get_version_number(ver))
+    is_support_multi_ui_session_num(hbb_common::get_protocol_version_number(ver))
 }
 
 #[inline]
@@ -151,7 +151,7 @@ pub fn is_support_multi_ui_session_num(ver: i64) -> bool {
 #[inline]
 #[cfg(feature = "unix-file-copy-paste")]
 pub fn is_support_file_copy_paste(ver: &str) -> bool {
-    is_support_file_copy_paste_num(hbb_common::get_version_number(ver))
+    is_support_file_copy_paste_num(hbb_common::get_protocol_version_number(ver))
 }
 
 #[inline]
@@ -161,16 +161,16 @@ pub fn is_support_file_copy_paste_num(ver: i64) -> bool {
 }
 
 pub fn is_support_remote_print(ver: &str) -> bool {
-    hbb_common::get_version_number(ver) >= hbb_common::get_version_number("1.3.9")
+    hbb_common::get_protocol_version_number(ver) >= hbb_common::get_version_number("1.3.9")
 }
 
 pub fn is_support_file_paste_if_macos(ver: &str) -> bool {
-    hbb_common::get_version_number(ver) >= hbb_common::get_version_number("1.3.9")
+    hbb_common::get_protocol_version_number(ver) >= hbb_common::get_version_number("1.3.9")
 }
 
 #[inline]
 pub fn is_support_screenshot(ver: &str) -> bool {
-    is_support_multi_ui_session_num(hbb_common::get_version_number(ver))
+    is_support_multi_ui_session_num(hbb_common::get_protocol_version_number(ver))
 }
 
 #[inline]
@@ -180,7 +180,7 @@ pub fn is_support_screenshot_num(ver: i64) -> bool {
 
 #[inline]
 pub fn is_support_file_transfer_resume(ver: &str) -> bool {
-    is_support_file_transfer_resume_num(hbb_common::get_version_number(ver))
+    is_support_file_transfer_resume_num(hbb_common::get_protocol_version_number(ver))
 }
 
 #[inline]
@@ -194,7 +194,7 @@ const MIN_VERSION_RELATIVE_MOUSE_MODE: &str = "1.4.5";
 
 #[inline]
 pub fn is_support_relative_mouse_mode(ver: &str) -> bool {
-    is_support_relative_mouse_mode_num(hbb_common::get_version_number(ver))
+    is_support_relative_mouse_mode_num(hbb_common::get_protocol_version_number(ver))
 }
 
 #[inline]
@@ -946,6 +946,10 @@ pub fn check_software_update() {
     }
 }
 
+pub fn check_software_update_manual() {
+    std::thread::spawn(move || allow_err!(do_check_software_update_with_notify(true)));
+}
+
 // 远控定制：从下载 URL 中提取 X.Y.Z 版本号
 // （支持 https://.../download/v1.0.10/ 与 rustdesk-1.0.10-aarch64-signed.apk 等格式）
 pub(crate) fn extract_version_from_url(url: &str) -> String {
@@ -971,10 +975,37 @@ pub(crate) fn extract_version_from_url(url: &str) -> String {
     String::new()
 }
 
-// No need to check `danger_accept_invalid_cert` for now.
-// Because the url is always `https://api.rustdesk.com/version/latest`.
+#[cfg(feature = "flutter")]
+fn push_software_update_event(status: &str, url: &str, version: &str, error: &str) {
+    let mut m = HashMap::new();
+    m.insert("name", "check_software_update_finish");
+    m.insert("status", status);
+    m.insert("url", url);
+    m.insert("version", version);
+    m.insert("error", error);
+    if let Ok(data) = serde_json::to_string(&m) {
+        let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
+    do_check_software_update_inner(false).await
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn do_check_software_update_with_notify(notify_always: bool) -> hbb_common::ResultType<()> {
+    let res = do_check_software_update_inner(notify_always).await;
+    if let Err(ref err) = res {
+        if notify_always {
+            #[cfg(feature = "flutter")]
+            push_software_update_event("error", "", "", &err.to_string());
+        }
+    }
+    res
+}
+
+async fn do_check_software_update_inner(notify_always: bool) -> hbb_common::ResultType<()> {
     let (_request, url) =
         hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
     let proxy_conf = Config::get_socks();
@@ -1000,26 +1031,144 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
             }
         }
     };
+    if !latest_release_response.status().is_success() {
+        bail!(
+            "Software update check returned HTTP {}",
+            latest_release_response.status()
+        );
+    }
     let bytes = latest_release_response.bytes().await?;
     let resp: hbb_common::VersionCheckResponse = serde_json::from_slice(&bytes)?;
     let response_url = resp.url;
     let latest_release_version = extract_version_from_url(&response_url);
 
     if get_version_number(&latest_release_version) > get_version_number(crate::VERSION) {
+        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url.clone();
         #[cfg(feature = "flutter")]
-        {
-            let mut m = HashMap::new();
-            m.insert("name", "check_software_update_finish");
-            m.insert("url", &response_url);
-            if let Ok(data) = serde_json::to_string(&m) {
-                let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
-            }
-        }
-        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
+        push_software_update_event("available", &response_url, &latest_release_version, "");
     } else {
         *SOFTWARE_UPDATE_URL.lock().unwrap() = "".to_string();
+        if notify_always {
+            #[cfg(feature = "flutter")]
+            push_software_update_event("latest", "", &latest_release_version, "");
+        }
     }
     Ok(())
+}
+
+pub const SAME_ACCOUNT_AUTH_PREFIX: &[u8] = b"LR_SAME_ACCT_V1:";
+
+pub async fn request_same_account_auth_ticket(
+    api_server: &str,
+    target_id: &str,
+    challenge: &str,
+    salt: &str,
+) -> Option<Vec<u8>> {
+    let token = LocalConfig::get_option("access_token");
+    let api_base = api_server.trim().trim_end_matches('/');
+    let clean_target_id: String = target_id.chars().filter(|c| !c.is_whitespace()).collect();
+    if token.trim().is_empty()
+        || api_base.is_empty()
+        || clean_target_id.is_empty()
+        || challenge.is_empty()
+        || salt.is_empty()
+    {
+        return None;
+    }
+    let url = format!("{api_base}/api/same-account-auth/issue");
+    let body = json!({
+        "target_id": clean_target_id,
+        "challenge": challenge,
+        "salt": salt,
+    })
+    .to_string();
+    let header = format!("Authorization: Bearer {}", token.trim());
+    let resp = match timeout(5_000, post_request_with_status(url, body, &header)).await {
+        Ok(Ok((200, text))) => text,
+        Ok(Ok((status, _))) => {
+            log::debug!("Same-account auth issue returned HTTP {}", status);
+            return None;
+        }
+        Ok(Err(e)) => {
+            log::debug!("Same-account auth issue failed: {}", e);
+            return None;
+        }
+        Err(_) => {
+            log::debug!("Same-account auth issue timed out");
+            return None;
+        }
+    };
+    let parsed: Value = serde_json::from_str(&resp).ok()?;
+    if parsed.get("allowed").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    let ticket = parsed.get("ticket").and_then(|v| v.as_str())?.trim();
+    if ticket.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(SAME_ACCOUNT_AUTH_PREFIX.len() + ticket.len());
+    bytes.extend_from_slice(SAME_ACCOUNT_AUTH_PREFIX);
+    bytes.extend_from_slice(ticket.as_bytes());
+    Some(bytes)
+}
+
+pub async fn verify_same_account_auth_ticket(
+    api_server: &str,
+    raw_password: &[u8],
+    target_id: &str,
+    challenge: &str,
+    salt: &str,
+) -> bool {
+    let ticket_bytes = match raw_password.strip_prefix(SAME_ACCOUNT_AUTH_PREFIX) {
+        Some(v) => v,
+        None => return false,
+    };
+    let ticket = match std::str::from_utf8(ticket_bytes) {
+        Ok(s) if !s.trim().is_empty() => s.trim(),
+        _ => return false,
+    };
+    let mut token = Config::get_option("same-account-token");
+    if token.trim().is_empty() {
+        token = LocalConfig::get_option("access_token");
+    }
+    let api_base = api_server.trim().trim_end_matches('/');
+    let clean_target_id: String = target_id.chars().filter(|c| !c.is_whitespace()).collect();
+    if token.trim().is_empty()
+        || api_base.is_empty()
+        || clean_target_id.is_empty()
+        || challenge.is_empty()
+        || salt.is_empty()
+    {
+        return false;
+    }
+    let url = format!("{api_base}/api/same-account-auth/verify");
+    let body = json!({
+        "ticket": ticket,
+        "target_id": clean_target_id,
+        "challenge": challenge,
+        "salt": salt,
+    })
+    .to_string();
+    let header = format!("Authorization: Bearer {}", token.trim());
+    let resp = match timeout(5_000, post_request_with_status(url, body, &header)).await {
+        Ok(Ok((200, text))) => text,
+        Ok(Ok((status, _))) => {
+            log::debug!("Same-account auth verify returned HTTP {}", status);
+            return false;
+        }
+        Ok(Err(e)) => {
+            log::debug!("Same-account auth verify failed: {}", e);
+            return false;
+        }
+        Err(_) => {
+            log::debug!("Same-account auth verify timed out");
+            return false;
+        }
+    };
+    serde_json::from_str::<Value>(&resp)
+        .ok()
+        .and_then(|v| v.get("verified").and_then(|b| b.as_bool()))
+        .unwrap_or(false)
 }
 
 #[inline]
@@ -1161,6 +1310,18 @@ pub fn get_audit_server(api: String, custom: String, typ: String) -> String {
     format!("{}/api/audit/{}", url, typ)
 }
 
+#[inline]
+fn has_custom_pro_key() -> bool {
+    #[cfg(windows)]
+    if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
+        if !lic.key.is_empty() && lic.key != config::RS_PUB_KEY {
+            return true;
+        }
+    }
+    let key = Config::get_option("key");
+    !key.is_empty() && key != config::RS_PUB_KEY
+}
+
 /// Check if we should use raw TCP proxy for API calls.
 /// Returns true if USE_RAW_TCP_FOR_API builtin option is "Y", WebSocket is off,
 /// and the target URL belongs to the configured non-public API host.
@@ -1168,13 +1329,14 @@ pub fn get_audit_server(api: String, custom: String, typ: String) -> String {
 fn should_use_raw_tcp_for_api(url: &str) -> bool {
     get_builtin_option(keys::OPTION_USE_RAW_TCP_FOR_API) == "Y"
         && !use_ws()
+        && has_custom_pro_key()
         && is_tcp_proxy_api_target(url)
 }
 
 /// Check if we can attempt raw TCP proxy fallback for this target URL.
 #[inline]
 fn can_fallback_to_raw_tcp(url: &str) -> bool {
-    !use_ws() && is_tcp_proxy_api_target(url)
+    !use_ws() && has_custom_pro_key() && is_tcp_proxy_api_target(url)
 }
 
 #[inline]

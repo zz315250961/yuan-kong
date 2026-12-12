@@ -52,7 +52,7 @@ use hbb_common::{
     },
     fs::JobType,
     futures::future::{select_ok, FutureExt},
-    get_version_number, log,
+    get_protocol_version_number, log,
     message_proto::{option_message::BoolOption, *},
     protobuf::{Message as _, MessageField},
     rand,
@@ -423,7 +423,7 @@ impl Client {
         }
         log::info!("rendezvous server: {}", rendezvous_server);
         let mut socket = socket?;
-        let my_addr = socket.local_addr();
+        let mut my_addr = socket.local_addr();
         let mut signed_id_pk = Vec::new();
         let mut relay_server = "".to_owned();
         let mut peer_addr = Config::get_any_listen_addr(true);
@@ -439,15 +439,15 @@ impl Client {
         };
 
         let switch_code = interface.get_switch_code();
+        let need_secure_tcp = !key.is_empty()
+            && key != config::RS_PUB_KEY
+            && (!token.is_empty() || !switch_code.is_empty());
         // 自建 OSS 服务器（hbbs）不支持 KeyExchange 安全握手；get_key() 在无授权
         // key 时会把 key 回退为 RS_PUB_KEY，此时若再执行 secure_tcp，客户端会
         // 一直等待服务器主动发 KeyExchange，最终 READ_TIMEOUT 超时报
         // "Failed to secure tcp: deadline has elapsed"。
         // 因此仅当配置了真正的授权 key（!= RS_PUB_KEY）时才做 secure_tcp。
-        if !key.is_empty()
-            && key != config::RS_PUB_KEY
-            && (!token.is_empty() || !switch_code.is_empty())
-        {
+        if need_secure_tcp {
             secure_tcp(&mut socket, &key)
                 .await
                 .map_err(|e| anyhow!("Failed to secure tcp: {}", e))?;
@@ -493,6 +493,13 @@ impl Client {
             ..Default::default()
         });
         for i in 1..=3 {
+            if i == 3 {
+                if let Some(rendezvous_message::Union::PunchHoleRequest(ref mut req)) =
+                    msg_out.union
+                {
+                    req.force_relay = true;
+                }
+            }
             log::info!(
                 "#{} {} punch attempt with {}, id: {}",
                 i,
@@ -500,7 +507,23 @@ impl Client {
                 my_addr,
                 peer
             );
-            socket.send(&msg_out).await?;
+            if let Err(err) = socket.send(&msg_out).await {
+                log::warn!(
+                    "#{} punch send failed ({}), reconnecting to {}",
+                    i,
+                    err,
+                    rendezvous_server
+                );
+                let mut new_sock = connect_tcp(&*rendezvous_server, CONNECT_TIMEOUT).await?;
+                if need_secure_tcp {
+                    secure_tcp(&mut new_sock, &key)
+                        .await
+                        .map_err(|e| anyhow!("Failed to secure tcp: {}", e))?;
+                }
+                my_addr = new_sock.local_addr();
+                socket = new_sock;
+                socket.send(&msg_out).await?;
+            }
             // below timeout should not bigger than hbbs's connection timeout.
             if let Some(msg_in) =
                 crate::get_next_nonkeyexchange_msg(&mut socket, Some(i * 3000)).await
@@ -607,6 +630,22 @@ impl Client {
                     _ => {
                         log::error!("Unexpected protobuf msg received: {:?}", msg_in);
                     }
+                }
+            } else if i < 3 {
+                log::warn!(
+                    "#{} punch attempt got no response from {}, reconnecting socket for retry",
+                    i,
+                    rendezvous_server
+                );
+                if let Ok(mut new_sock) = connect_tcp(&*rendezvous_server, CONNECT_TIMEOUT).await {
+                    if need_secure_tcp {
+                        if let Err(e) = secure_tcp(&mut new_sock, &key).await {
+                            log::warn!("Reconnect secure_tcp failed: {}", e);
+                            continue;
+                        }
+                    }
+                    my_addr = new_sock.local_addr();
+                    socket = new_sock;
                 }
             }
         }
@@ -1847,6 +1886,7 @@ impl VideoHandler {
 enum PasswordSource {
     PersonalAb(Vec<u8>),
     SharedAb(String),
+    SameAccount,
     Undefined,
 }
 
@@ -2001,9 +2041,19 @@ impl LoginConfigHandler {
 
         self.id = id;
         self.conn_type = conn_type;
-        let config = self.load_config();
+        let mut config = self.load_config();
         self.remember = !config.password.is_empty();
-        self.config = config;
+        let quality_explicit = config
+            .options
+            .get("image-quality-explicit")
+            .map(|s| s.as_str())
+            == Some("Y");
+        if config.image_quality == "low" && !quality_explicit && config.info.platform != "Android" {
+            config.image_quality = "balanced".to_owned();
+            self.save_config(config);
+        } else {
+            self.config = config;
+        }
 
         let conn_token = conn_token
             .map(|x| serde_json::from_str::<ConnToken>(&x).ok())
@@ -2138,6 +2188,9 @@ impl LoginConfigHandler {
     pub fn save_keyboard_mode(&mut self, value: String) {
         let mut config = self.load_config();
         config.keyboard_mode = value;
+        config
+            .options
+            .insert("keyboard-mode-explicit".to_owned(), "Y".to_owned());
         self.save_config(config);
     }
 
@@ -2588,6 +2641,9 @@ impl LoginConfigHandler {
         let mut config = self.load_config();
         config.image_quality = "custom".to_owned();
         config.custom_image_quality = vec![image_quality as _];
+        config
+            .options
+            .insert("image-quality-explicit".to_owned(), "Y".to_owned());
         self.save_config(config);
         msg_out
     }
@@ -2611,6 +2667,9 @@ impl LoginConfigHandler {
         }
         let mut config = self.load_config();
         config.image_quality = value;
+        config
+            .options
+            .insert("image-quality-explicit".to_owned(), "Y".to_owned());
         self.save_config(config);
         res
     }
@@ -2702,7 +2761,7 @@ impl LoginConfigHandler {
     /// * `pi` - The peer info.
     pub fn handle_peer_info(&mut self, pi: &PeerInfo) {
         if !pi.version.is_empty() {
-            self.version = hbb_common::get_version_number(&pi.version);
+            self.version = hbb_common::get_protocol_version_number(&pi.version);
         }
         self.features = pi.features.clone().into_option();
         let serde = PeerInfoSerde {
@@ -2765,23 +2824,34 @@ impl LoginConfigHandler {
                 crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, evt);
             }
         }
-        if config.keyboard_mode.is_empty() {
-            if is_keyboard_mode_supported(
-                &KeyboardMode::Map,
-                get_version_number(&pi.version),
-                &pi.platform,
-            ) {
+        let peer_ver = get_protocol_version_number(&pi.version);
+        let keyboard_explicit = config
+            .options
+            .get("keyboard-mode-explicit")
+            .map(|s| s.as_str())
+            == Some("Y");
+        if config.keyboard_mode.is_empty()
+            || (config.keyboard_mode == KeyboardMode::Legacy.to_string() && !keyboard_explicit)
+        {
+            if is_keyboard_mode_supported(&KeyboardMode::Map, peer_ver, &pi.platform) {
                 config.keyboard_mode = KeyboardMode::Map.to_string();
             } else {
                 config.keyboard_mode = KeyboardMode::Legacy.to_string();
             }
         } else {
-            let keyboard_modes =
-                crate::get_supported_keyboard_modes(get_version_number(&pi.version), &pi.platform);
+            let keyboard_modes = crate::get_supported_keyboard_modes(peer_ver, &pi.platform);
             let current_mode = &KeyboardMode::from_str(&config.keyboard_mode).unwrap_or_default();
             if !keyboard_modes.contains(current_mode) {
                 config.keyboard_mode = KeyboardMode::Legacy.to_string();
             }
+        }
+        let quality_explicit = config
+            .options
+            .get("image-quality-explicit")
+            .map(|s| s.as_str())
+            == Some("Y");
+        if config.image_quality == "low" && !quality_explicit && pi.platform != "Android" {
+            config.image_quality = "balanced".to_owned();
         }
         // no matter if change, for update file time
         self.save_config(config);
@@ -3588,8 +3658,18 @@ pub fn handle_login_error(
         interface.msgbox("input-password", "Password Required", "", "");
         true
     } else if err == LOGIN_MSG_PASSWORD_WRONG {
-        lc.write().unwrap().password = Default::default();
-        interface.msgbox("re-input-password", err, "Do you want to enter again?", "");
+        let was_same_account =
+            lc.read().unwrap().password_source == PasswordSource::SameAccount;
+        {
+            let mut lock = lc.write().unwrap();
+            lock.password = Default::default();
+            lock.password_source = PasswordSource::Undefined;
+        }
+        if was_same_account {
+            interface.msgbox("input-password", "Password Required", "", "");
+        } else {
+            interface.msgbox("re-input-password", err, "Do you want to enter again?", "");
+        }
         true
     } else if err == LOGIN_MSG_2FA_WRONG || err == REQUIRE_2FA {
         let enabled = lc.read().unwrap().get_option("trust-this-device") == "Y";
@@ -3756,9 +3836,23 @@ pub async fn handle_hash(
     }
 
     let password = if password.is_empty() {
-        // login without password, the remote side can click accept
-        interface.msgbox("input-password", "Password Required", "", "");
-        Vec::new()
+        let target_id = lc.read().unwrap().id.clone();
+        let api_server = crate::ui_interface::get_api_server();
+        if let Some(ticket_bytes) = crate::common::request_same_account_auth_ticket(
+            &api_server,
+            &target_id,
+            &hash.challenge,
+            &hash.salt,
+        )
+        .await
+        {
+            lc.write().unwrap().password_source = PasswordSource::SameAccount;
+            ticket_bytes
+        } else {
+            // login without password, the remote side can click accept
+            interface.msgbox("input-password", "Password Required", "", "");
+            Vec::new()
+        }
     } else {
         let mut hasher = Sha256::new();
         hasher.update(&password);
@@ -4192,22 +4286,32 @@ lazy_static::lazy_static! {
 /// * `text` - The text of the message.
 #[inline]
 pub fn check_if_retry(msgtype: &str, title: &str, text: &str, retry_for_relay: bool) -> bool {
+    let lower = text.to_lowercase();
+    let is_transient_failure = lower.contains("deadline")
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("reset by the peer")
+        || lower.contains("broken pipe")
+        || text.contains("10054")
+        || text.contains("104")
+        || lower.contains("failed to connect via rendezvous")
+        || lower.contains("failed to connect to relay");
     msgtype == "error"
         && title == "Connection Error"
         && ((text.contains("10054") || text.contains("104")) && retry_for_relay
-            || (!text.to_lowercase().contains("offline")
-                && !text.to_lowercase().contains("not exist")
-                && (!text.to_lowercase().contains("handshake")
+            || (!lower.contains("offline")
+                && !lower.contains("not exist")
+                && (!lower.contains("handshake")
                     // https://github.com/snapview/tungstenite-rs/blob/e7e060a89a72cb08e31c25a6c7284dc1bd982e23/src/error.rs#L248
-                    || text
-                        .to_lowercase()
-                        .contains("connection reset without closing handshake") && use_ws())
-                && !text.to_lowercase().contains("failed")
-                && !text.to_lowercase().contains("resolve")
-                && !text.to_lowercase().contains("mismatch")
-                && !text.to_lowercase().contains("manually")
-                && !text.to_lowercase().contains("restricted")
-                && !text.to_lowercase().contains("not allowed")))
+                    || lower.contains("connection reset without closing handshake") && use_ws())
+                && (!lower.contains("failed") || is_transient_failure)
+                && !lower.contains("resolve")
+                && !lower.contains("mismatch")
+                && !lower.contains("manually")
+                && !lower.contains("restricted")
+                && !lower.contains("not allowed")
+                && !lower.contains("incoming only")
+                && !lower.contains("denied")))
 }
 
 pub async fn hc_connection(
