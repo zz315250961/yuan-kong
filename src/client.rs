@@ -3654,7 +3654,11 @@ pub fn handle_login_error(
     interface: &impl Interface,
 ) -> bool {
     if err == LOGIN_MSG_PASSWORD_EMPTY {
-        lc.write().unwrap().password = Default::default();
+        {
+            let mut lock = lc.write().unwrap();
+            lock.password = Default::default();
+            lock.password_source = PasswordSource::Undefined;
+        }
         interface.msgbox("input-password", "Password Required", "", "");
         true
     } else if err == LOGIN_MSG_PASSWORD_WRONG {
@@ -3797,6 +3801,37 @@ pub async fn handle_hash(
             lc.write().unwrap().password_source = PasswordSource::SharedAb(shared_password);
         }
     }
+    let is_terminal_admin = lc.read().unwrap().is_terminal_admin;
+    let is_terminal = lc.read().unwrap().conn_type.eq(&ConnType::TERMINAL);
+    if password.is_empty() && !(is_terminal && is_terminal_admin) {
+        let target_id = lc.read().unwrap().id.clone();
+        let api_server = crate::ui_interface::get_api_server();
+        if let Some(ticket_bytes) = crate::common::request_same_account_auth_ticket(
+            &api_server,
+            &target_id,
+            &hash.challenge,
+            &hash.salt,
+        )
+        .await
+        {
+            let (os_username, os_password) = if is_terminal {
+                ("".to_owned(), "".to_owned())
+            } else {
+                (
+                    lc.read().unwrap().get_option("os-username"),
+                    lc.read().unwrap().get_option("os-password"),
+                )
+            };
+            {
+                let mut lock = lc.write().unwrap();
+                lock.password = Vec::new();
+                lock.password_source = PasswordSource::SameAccount;
+                lock.hash = hash;
+            }
+            send_login(lc.clone(), os_username, os_password, ticket_bytes, peer).await;
+            return;
+        }
+    }
     // peer config password
     if password.is_empty() {
         password = lc.read().unwrap().config.password.clone();
@@ -3823,8 +3858,6 @@ pub async fn handle_hash(
 
     lc.write().unwrap().password = password.clone();
 
-    let is_terminal_admin = lc.read().unwrap().is_terminal_admin;
-    let is_terminal = lc.read().unwrap().conn_type.eq(&ConnType::TERMINAL);
     if is_terminal && is_terminal_admin {
         if password.is_empty() {
             interface.msgbox("terminal-admin-login-password", "", "", "");
@@ -3836,23 +3869,9 @@ pub async fn handle_hash(
     }
 
     let password = if password.is_empty() {
-        let target_id = lc.read().unwrap().id.clone();
-        let api_server = crate::ui_interface::get_api_server();
-        if let Some(ticket_bytes) = crate::common::request_same_account_auth_ticket(
-            &api_server,
-            &target_id,
-            &hash.challenge,
-            &hash.salt,
-        )
-        .await
-        {
-            lc.write().unwrap().password_source = PasswordSource::SameAccount;
-            ticket_bytes
-        } else {
-            // login without password, the remote side can click accept
-            interface.msgbox("input-password", "Password Required", "", "");
-            Vec::new()
-        }
+        // login without password, the remote side can click accept
+        interface.msgbox("input-password", "Password Required", "", "");
+        Vec::new()
     } else {
         let mut hasher = Sha256::new();
         hasher.update(&password);
@@ -3860,7 +3879,6 @@ pub async fn handle_hash(
         hasher.finalize()[..].into()
     };
 
-    let is_terminal = lc.read().unwrap().conn_type.eq(&ConnType::TERMINAL);
     let (os_username, os_password) = if is_terminal {
         ("".to_owned(), "".to_owned())
     } else {
@@ -3872,6 +3890,53 @@ pub async fn handle_hash(
 
     send_login(lc.clone(), os_username, os_password, password, peer).await;
     lc.write().unwrap().hash = hash;
+}
+
+pub async fn try_saved_password_after_same_account_failure(
+    lc: Arc<RwLock<LoginConfigHandler>>,
+    err: &str,
+    peer: &mut Stream,
+) -> bool {
+    if err != LOGIN_MSG_PASSWORD_WRONG && err != LOGIN_MSG_PASSWORD_EMPTY {
+        return false;
+    }
+    let (saved, hash, is_terminal, os_username, os_password) = {
+        let lock = lc.read().unwrap();
+        if lock.password_source != PasswordSource::SameAccount {
+            return false;
+        }
+        let is_terminal = lock.conn_type.eq(&ConnType::TERMINAL);
+        let (os_username, os_password) = if is_terminal {
+            ("".to_owned(), "".to_owned())
+        } else {
+            (
+                lock.get_option("os-username"),
+                lock.get_option("os-password"),
+            )
+        };
+        (
+            lock.config.password.clone(),
+            lock.hash.clone(),
+            is_terminal,
+            os_username,
+            os_password,
+        )
+    };
+    let _ = is_terminal;
+    if saved.is_empty() || hash.challenge.is_empty() {
+        return false;
+    }
+    {
+        let mut lock = lc.write().unwrap();
+        lock.password = saved.clone();
+        lock.password_source = PasswordSource::Undefined;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(&saved);
+    hasher.update(&hash.challenge);
+    let hashed = hasher.finalize()[..].into();
+    send_login(lc, os_username, os_password, hashed, peer).await;
+    true
 }
 
 #[inline]

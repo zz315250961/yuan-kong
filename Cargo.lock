@@ -7259,7 +7259,7 @@ dependencies = [
 
 [[package]]
 name = "linkremote"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "android-wakelock",
  "android_logger",
@@ -7372,7 +7372,7 @@ dependencies = [
 
 [[package]]
 name = "linkremote-portable-packer"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "brotli",
  "dirs 5.0.1",

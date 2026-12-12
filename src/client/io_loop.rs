@@ -1553,6 +1553,15 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handler.lc.write().unwrap().enable_trusted_devices =
                                 lr.enable_trusted_devices;
                         }
+                        if client::try_saved_password_after_same_account_failure(
+                            self.handler.lc.clone(),
+                            &err,
+                            peer,
+                        )
+                        .await
+                        {
+                            return true;
+                        }
                         if !self.handler.handle_login_error(&err) {
                             return false;
                         }

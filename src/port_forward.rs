@@ -154,6 +154,15 @@ async fn connect_and_login(
                         }
                         Some(message::Union::LoginResponse(lr)) => match lr.union {
                             Some(login_response::Union::Error(err)) => {
+                                if crate::client::try_saved_password_after_same_account_failure(
+                                    interface.get_lch(),
+                                    &err,
+                                    &mut stream,
+                                )
+                                .await
+                                {
+                                    continue;
+                                }
                                 if !interface.handle_login_error(&err) {
                                     return Ok(None);
                                 }

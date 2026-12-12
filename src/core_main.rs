@@ -790,7 +790,11 @@ fn import_config(path: &str) {
         log::info!("Empty source config, skipped");
         return;
     }
-    if get_modified_time(&path) > get_modified_time(&Config::file())
+    let existing: Config = load_path(Config::file());
+    let has_existing_id = !existing.id.is_empty() || !existing.enc_id.is_empty();
+    if has_existing_id {
+        log::info!("Existing device ID present in target config, preserving ID");
+    } else if get_modified_time(&path) > get_modified_time(&Config::file())
         && get_modified_time(&path) < get_exe_time()
     {
         if store_path(Config::file(), config).is_err() {

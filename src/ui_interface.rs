@@ -454,7 +454,18 @@ pub fn set_option(key: String, value: String) {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        let synced = *OPTION_SYNCED.lock().unwrap();
+        let fetched = if !synced {
+            Some(ipc::get_options())
+        } else {
+            None
+        };
         let mut options = OPTIONS.lock().unwrap();
+        if !*OPTION_SYNCED.lock().unwrap() {
+            if let Some(fetched) = fetched {
+                *options = fetched;
+            }
+        }
         if value.is_empty() {
             options.remove(&key);
         } else {
@@ -1375,7 +1386,19 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                 mouse_time = v;
                                 UI_STATUS.lock().unwrap().mouse_time = v;
                             }
-                            Ok(Some(ipc::Data::Options(Some(v)))) => {
+                            Ok(Some(ipc::Data::Options(Some(mut v)))) => {
+                                if !is_cm {
+                                    let local_token = LocalConfig::get_option("access_token");
+                                    if !local_token.trim().is_empty()
+                                        && v.get("same-account-token")
+                                            .map(|s| s.as_str())
+                                            .unwrap_or("")
+                                            != local_token
+                                    {
+                                        v.insert("same-account-token".to_owned(), local_token);
+                                        allow_err!(c.send(&ipc::Data::Options(Some(v.clone()))).await);
+                                    }
+                                }
                                 *OPTIONS.lock().unwrap() = v;
                                 *OPTION_SYNCED.lock().unwrap() = true;
                             }
