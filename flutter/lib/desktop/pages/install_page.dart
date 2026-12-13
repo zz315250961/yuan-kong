@@ -20,15 +20,23 @@ String normalizeInstallPath(String rawPath) {
   return cleaned.toLowerCase();
 }
 
+p.Context _pathContextFor(String candidate) {
+  if (candidate.contains('\\') || RegExp(r'^[A-Za-z]:').hasMatch(candidate)) {
+    return p.windows;
+  }
+  return p.context;
+}
+
 /// Append [appName] to [selectedDir] unless it already ends with [appName].
 String appendAppNameIfNeeded(String selectedDir, String appName) {
   final trimmed = selectedDir.trim();
   if (trimmed.isEmpty || appName.trim().isEmpty) return trimmed;
-  final base = p.basename(trimmed).toLowerCase();
+  final ctx = _pathContextFor(trimmed);
+  final base = ctx.basename(trimmed).toLowerCase();
   if (base == appName.trim().toLowerCase()) {
     return trimmed;
   }
-  return p.join(trimmed, appName.trim());
+  return ctx.join(trimmed, appName.trim());
 }
 
 /// Walk upward from [candidatePath] to find the nearest existing directory so
@@ -39,11 +47,12 @@ String? resolveNearestExistingDirectory(
 }) {
   final exists = existsCheck ?? (String dir) => Directory(dir).existsSync();
   var current = candidatePath.trim();
+  final ctx = _pathContextFor(current);
   while (current.isNotEmpty) {
     if (exists(current)) {
       return current;
     }
-    final parent = p.dirname(current);
+    final parent = ctx.dirname(current);
     if (parent == current) {
       break;
     }
