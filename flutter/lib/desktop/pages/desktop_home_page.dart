@@ -525,8 +525,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         });
       } else if (bind.mainIsInstalledLowerVersion()) {
         return buildInstallCard(
-            "Status", "Your installation is lower version.", "Click to upgrade",
-            () async {
+            "发现旧版本",
+            "本机已安装旧版 LinkRemote，点击即可无损升级（链接码、账号与设置保持不变）",
+            "立即升级", () async {
           await rustDeskWinManager.closeAllSubWindows();
           bind.mainUpdateMe();
         });

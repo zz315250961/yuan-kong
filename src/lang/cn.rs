@@ -829,5 +829,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Checking for update...", "正在检查更新..."),
         ("You are on the latest version", "已是最新版本"),
         ("New version available", "发现新版本"),
+        ("Updated successfully!", "更新成功，链接码与账号保持不变"),
+        ("Update failed!", "更新失败，请以管理员身份重试"),
     ].iter().cloned().collect();
 }

@@ -2362,6 +2362,48 @@ pub fn run_uac(exe: &str, arg: &str) -> ResultType<bool> {
     }
 }
 
+pub fn run_uac_wait(exe: &str, arg: &str) -> ResultType<Option<u32>> {
+    use winapi::um::{
+        shellapi::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW},
+        synchapi::WaitForSingleObject,
+    };
+
+    let wop = wide_string("runas");
+    let wexe = wide_string(exe);
+    let warg = if arg.is_empty() {
+        None
+    } else {
+        Some(wide_string(arg))
+    };
+    unsafe {
+        let mut sei: SHELLEXECUTEINFOW = mem::zeroed();
+        sei.cbSize = mem::size_of::<SHELLEXECUTEINFOW>() as DWORD;
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = wop.as_ptr();
+        sei.lpFile = wexe.as_ptr();
+        if let Some(ref warg) = warg {
+            sei.lpParameters = warg.as_ptr();
+        }
+        sei.nShow = SW_SHOWNORMAL;
+
+        if ShellExecuteExW(&mut sei) == FALSE {
+            let last_error = GetLastError();
+            if last_error == ERROR_CANCELLED {
+                return Ok(None);
+            }
+            bail!("ShellExecuteExW failed with error {}", last_error);
+        }
+        if sei.hProcess.is_null() {
+            return Ok(Some(0));
+        }
+        WaitForSingleObject(sei.hProcess, INFINITE);
+        let mut exit_code: DWORD = 0;
+        let got_code = GetExitCodeProcess(sei.hProcess, &mut exit_code) != FALSE;
+        CloseHandle(sei.hProcess);
+        Ok(Some(if got_code { exit_code } else { 0 }))
+    }
+}
+
 pub fn check_super_user_permission() -> ResultType<bool> {
     run_uac(
         std::env::current_exe()?
@@ -3580,10 +3622,15 @@ fn kill_process_by_pids(name: &str, pids: Vec<Pid>) -> ResultType<()> {
                 bail!("Failed to kill the process, the names are mismatched.");
             }
             if !process.kill() {
-                bail!("Failed to kill the process");
+                let s_check = System::new_all();
+                if s_check.process(pid).is_some() {
+                    bail!("Failed to kill the process");
+                }
+                log::info!("Process {} already exited when killing", pid.as_u32());
             }
         } else {
-            bail!("Failed to kill the process, the pid is not found");
+            log::info!("Process {} not found, assuming already exited", pid.as_u32());
+            continue;
         }
     }
     Ok(())

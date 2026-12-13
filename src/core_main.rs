@@ -119,7 +119,61 @@ pub fn core_main() -> Option<Vec<String>> {
     if _is_flutter_invoke_new_connection {
         return core_main_invoke_new_connection(std::env::args());
     }
-    let click_setup = cfg!(windows) && args.is_empty() && crate::common::is_setup(&arg_exe);
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut click_setup = cfg!(windows) && args.is_empty() && crate::common::is_setup(&arg_exe);
+    #[cfg(windows)]
+    if args.is_empty()
+        && !config::is_disable_installation()
+        && !_is_elevate
+        && !_is_run_as_system
+        && !_is_quick_support
+        && !no_server
+        && !is_quick_support_exe(&arg_exe)
+    {
+        let (_, install_dir, _, installed_exe) = crate::platform::windows::get_install_info();
+        let mut cur_exe_path = std::env::current_exe().unwrap_or_default();
+        if let Ok(linked) = cur_exe_path.read_link() {
+            cur_exe_path = linked;
+        }
+        let cur_dir_lc = cur_exe_path
+            .parent()
+            .map(|p| p.to_string_lossy().trim_end_matches('\\').to_lowercase())
+            .unwrap_or_default();
+        let install_dir_lc = install_dir.trim_end_matches('\\').to_lowercase();
+        let in_install_dir = !install_dir_lc.is_empty()
+            && (cur_dir_lc == install_dir_lc
+                || cur_dir_lc.starts_with(&format!("{}\\", install_dir_lc)));
+        if !in_install_dir {
+            if crate::platform::windows::is_installed() {
+                let installed_ver = crate::platform::windows::get_reg("DisplayVersion");
+                let installed_ver_num = hbb_common::get_version_number(&installed_ver);
+                if !installed_ver.is_empty()
+                    && installed_ver_num > 0
+                    && hbb_common::get_version_number(crate::VERSION) > installed_ver_num
+                {
+                    let cur_exe = cur_exe_path.to_string_lossy().to_string();
+                    match crate::platform::windows::run_uac_wait(&cur_exe, "--update") {
+                        Ok(Some(_)) => {
+                            if !installed_exe.is_empty() {
+                                let _ = crate::platform::windows::run_exe_direct(
+                                    &installed_exe,
+                                    vec![],
+                                    true,
+                                );
+                            }
+                            return None;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            log::error!("Failed to run elevated update: {}", err);
+                        }
+                    }
+                }
+            } else {
+                click_setup = true;
+            }
+        }
+    }
     if click_setup && !config::is_disable_installation() {
         args.push("--install".to_owned());
         flutter_args.push("--install".to_string());

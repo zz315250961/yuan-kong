@@ -262,7 +262,11 @@ class ApiTestCase(unittest.TestCase):
         other = {"Authorization": f"Bearer {tokens['other@example.test']}"}
         payload = {"id": "999999999", "uuid": "private-install", "username": "owner@example.test",
                    "deviceInfo": {"os": "ios", "name": "Other account claim"}}
-        self.assertEqual(self.request("POST", "/api/heartbeat", payload)[0], 401)
+        unauth_status, _, unauth_raw = self.request("POST", "/api/heartbeat", payload)
+        self.assertEqual(unauth_status, 200)
+        self.assertEqual(json.loads(unauth_raw), {})
+        self.assertEqual(self.request("POST", "/api/heartbeat", payload,
+                                      {"Authorization": "Bearer invalid-token"})[0], 401)
         self.assertEqual(self.request("POST", "/api/sysinfo", payload)[0], 404)
         self.assertEqual(self.request("POST", "/api/heartbeat", payload, other)[0], 200)
         status, _, raw = self.request("GET", "/api/peers", headers=owner)
@@ -499,6 +503,67 @@ class ApiTestCase(unittest.TestCase):
             conn.execute("UPDATE users SET status = 0 WHERE id = ?", (user_id,))
         status, _, _ = self.request("GET", "/api/peers", headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(status, 401)
+
+    def test_unauthenticated_heartbeat_returns_empty_ok_without_writing_devices(self):
+        token, user_id = self.seed_session("owner@example.test")
+        self.seed_device(user_id, "111111111", "existing-install", "windows", "Workstation")
+
+        with app.db_connect() as conn:
+            before = [dict(r) for r in conn.execute("SELECT * FROM devices ORDER BY uuid").fetchall()]
+
+        # Native service heartbeat sends no Authorization header or session cookie.
+        status, _, raw = self.request("POST", "/api/heartbeat", {
+            "id": "999999999",
+            "uuid": "native-service-uuid",
+            "ver": 1000000500,
+            "modified_at": 0,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw), {})
+
+        # Prefixed route behaves identically.
+        status, _, raw = self.request("POST", "/remote/api/heartbeat", {
+            "id": "111111111",
+            "uuid": "existing-install",
+            "deviceInfo": {"os": "linux", "name": "Tampered"},
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw), {})
+
+        with app.db_connect() as conn:
+            after = [dict(r) for r in conn.execute("SELECT * FROM devices ORDER BY uuid").fetchall()]
+        self.assertEqual(after, before)
+
+        # Invalid Bearer token or invalid session cookie must still return 401.
+        for bad_headers in (
+            {"Authorization": "Bearer expired-or-invalid-token"},
+            {"Authorization": "Bearer "},
+            {
+                "Cookie": f"{app.WEB_COOKIE_NAME}=expired-session",
+                "Origin": f"http://127.0.0.1:{self.port}",
+            },
+        ):
+            status, _, _ = self.request("POST", "/api/heartbeat", {
+                "id": "111111111",
+                "uuid": "existing-install",
+                "deviceInfo": {"os": "windows", "name": "Workstation"},
+            }, bad_headers)
+            self.assertEqual(status, 401, bad_headers)
+
+        # Valid token continues to update devices and return {"ok": True}.
+        status, _, raw = self.request("POST", "/api/heartbeat", {
+            "id": "111111111",
+            "uuid": "existing-install",
+            "deviceInfo": {"os": "windows", "name": "Updated Name"},
+        }, {"Authorization": f"Bearer {token}"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw), {"ok": True})
+        with app.db_connect() as conn:
+            row = conn.execute(
+                "SELECT device_name FROM devices WHERE uuid = ? AND user_id = ?",
+                ("existing-install", user_id),
+            ).fetchone()
+        self.assertEqual(row["device_name"], "Updated Name")
 
 
 if __name__ == "__main__":

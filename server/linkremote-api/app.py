@@ -864,6 +864,10 @@ class Handler(BaseHTTPRequestHandler):
     def handle_device_heartbeat(self):
         # Account ownership comes only from the authenticated session. Native
         # service sysinfo/heartbeat bodies and claimed usernames are not proof.
+        has_auth = bool((self.headers.get("Authorization") or "").strip()) or bool(self._cookie_token())
+        if not has_auth:
+            self._read_body()
+            return self._send_json({})
         row = self._auth_user()
         if row is None:
             return self._error(401, "登录已失效，请重新登录")

@@ -23,7 +23,7 @@ class _InstallPageState extends State<InstallPage> {
 
   _InstallPageState() {
     Get.put<DesktopTabController>(tabController);
-    const label = "install";
+    const label = "Installation";
     tabController.add(TabInfo(
         key: label,
         label: label,

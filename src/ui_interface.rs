@@ -116,6 +116,16 @@ pub fn install_me(_options: String, _path: String, _silent: bool, _debug: bool) 
 
 #[inline]
 pub fn update_me(_path: String) {
+    #[cfg(windows)]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            match crate::platform::windows::run_uac_wait(&exe.to_string_lossy(), "--update") {
+                Ok(Some(_)) => std::process::exit(0),
+                Ok(None) => return,
+                Err(e) => log::error!("elevated update failed: {}", e),
+            }
+        }
+    }
     goto_install();
 }
 
@@ -582,6 +592,13 @@ pub fn is_installed_lower_version() -> bool {
     return false;
     #[cfg(windows)]
     {
+        let installed_ver = crate::platform::windows::get_reg("DisplayVersion");
+        if !installed_ver.is_empty() {
+            let installed_num = hbb_common::get_version_number(&installed_ver);
+            if installed_num > 0 {
+                return hbb_common::get_version_number(crate::VERSION) > installed_num;
+            }
+        }
         let b = crate::platform::windows::get_reg("BuildDate");
         return crate::BUILD_DATE.cmp(&b).is_gt();
     }
