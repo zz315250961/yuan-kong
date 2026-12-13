@@ -130,7 +130,7 @@ pub fn core_main() -> Option<Vec<String>> {
         && !no_server
         && !is_quick_support_exe(&arg_exe)
     {
-        let (_, install_dir, _, installed_exe) = crate::platform::windows::get_install_info();
+        let (_, install_dir, _, _) = crate::platform::windows::get_install_info();
         let mut cur_exe_path = std::env::current_exe().unwrap_or_default();
         if let Ok(linked) = cur_exe_path.read_link() {
             cur_exe_path = linked;
@@ -144,34 +144,10 @@ pub fn core_main() -> Option<Vec<String>> {
             && (cur_dir_lc == install_dir_lc
                 || cur_dir_lc.starts_with(&format!("{}\\", install_dir_lc)));
         if !in_install_dir {
-            if crate::platform::windows::is_installed() {
-                let installed_ver = crate::platform::windows::get_reg("DisplayVersion");
-                let installed_ver_num = hbb_common::get_version_number(&installed_ver);
-                if !installed_ver.is_empty()
-                    && installed_ver_num > 0
-                    && hbb_common::get_version_number(crate::VERSION) > installed_ver_num
-                {
-                    let cur_exe = cur_exe_path.to_string_lossy().to_string();
-                    match crate::platform::windows::run_uac_wait(&cur_exe, "--update") {
-                        Ok(Some(_)) => {
-                            if !installed_exe.is_empty() {
-                                let _ = crate::platform::windows::run_exe_direct(
-                                    &installed_exe,
-                                    vec![],
-                                    true,
-                                );
-                            }
-                            return None;
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            log::error!("Failed to run elevated update: {}", err);
-                        }
-                    }
-                }
-            } else {
-                click_setup = true;
-            }
+            // Double-clicking a downloaded installer outside the install directory
+            // opens the Install/Update Wizard so the user can inspect or change
+            // the installation location, run a lossless update, or run without install.
+            click_setup = true;
         }
     }
     if click_setup && !config::is_disable_installation() {

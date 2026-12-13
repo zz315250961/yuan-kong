@@ -2370,8 +2370,7 @@ pub fn main_get_new_version() -> SyncReturn<String> {
 }
 
 pub fn main_update_me() -> SyncReturn<bool> {
-    update_me("".to_owned());
-    SyncReturn(true)
+    SyncReturn(update_me("".to_owned()))
 }
 
 pub fn set_cur_session_id(session_id: SessionID) {

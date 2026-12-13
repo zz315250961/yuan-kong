@@ -3364,12 +3364,18 @@ pub fn update_me(debug: bool) -> ResultType<()> {
     // every caller.
     let main_window_pids =
         crate::platform::get_pids_of_process_with_args::<_, &str>(&app_exe_name, &[]);
-    let main_window_sessions = main_window_pids
+    let install_window_pids =
+        crate::platform::get_pids_of_process_with_args(&app_exe_name, &["--install"]);
+    let mut main_window_sessions = main_window_pids
         .iter()
+        .chain(install_window_pids.iter())
         .map(|pid| get_session_id_of_process(pid.as_u32()))
         .flatten()
         .collect::<Vec<_>>();
+    main_window_sessions.sort_unstable();
+    main_window_sessions.dedup();
     kill_process_by_pids(&app_exe_name, main_window_pids)?;
+    kill_process_by_pids(&app_exe_name, install_window_pids)?;
     let tray_pids = crate::platform::get_pids_of_process_with_args(&app_exe_name, &["--tray"]);
     let tray_sessions = tray_pids
         .iter()
@@ -3812,26 +3818,27 @@ fn run_after_run_cmds(silent: bool) {
 
 #[inline]
 pub fn try_remove_temp_update_files() {
+    let app_lower = crate::get_app_name().to_ascii_lowercase();
     let temp_dir = std::env::temp_dir();
-    let Ok(entries) = std::fs::read_dir(&temp_dir) else {
-        log::debug!("Failed to read temp directory: {:?}", temp_dir);
-        return;
-    };
-
-    let one_hour = std::time::Duration::from_secs(60 * 60);
-    for entry in entries {
-        if let Ok(entry) = entry {
+    if let Ok(entries) = std::fs::read_dir(&temp_dir) {
+        let one_hour = std::time::Duration::from_secs(60 * 60);
+        let ten_mins = std::time::Duration::from_secs(10 * 60);
+        let installer_prefix = format!("{}-", app_lower);
+        let vbs_update = format!("{}_update.vbs", app_lower);
+        let vbs_install = format!("{}_install.vbs", app_lower);
+        for entry in entries.flatten() {
             let path = entry.path();
             if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-                // Match files like linkremote-*.msi or linkremote-*.exe
-                if file_name.starts_with("linkremote-")
-                    && (file_name.ends_with(".msi") || file_name.ends_with(".exe"))
-                {
-                    // Skip files modified within the last hour to avoid deleting files being downloaded
+                let lower = file_name.to_ascii_lowercase();
+                let is_temp_installer = lower.starts_with(&installer_prefix)
+                    && (lower.ends_with(".msi") || lower.ends_with(".exe"));
+                let is_temp_vbs = lower == vbs_update || lower == vbs_install;
+                if is_temp_installer || is_temp_vbs {
+                    let min_age = if is_temp_installer { one_hour } else { ten_mins };
                     if let Ok(metadata) = std::fs::metadata(&path) {
                         if let Ok(modified) = metadata.modified() {
                             if let Ok(elapsed) = modified.elapsed() {
-                                if elapsed < one_hour {
+                                if elapsed < min_age {
                                     continue;
                                 }
                             }
@@ -3841,6 +3848,43 @@ pub fn try_remove_temp_update_files() {
                         log::debug!("Failed to remove temp update file {:?}: {}", path, e);
                     } else {
                         log::info!("Removed temp update file: {:?}", path);
+                    }
+                }
+            }
+        }
+    } else {
+        log::debug!("Failed to read temp directory: {:?}", temp_dir);
+    }
+
+    // When running from the installed directory, reclaim the ~75 MB portable
+    // extraction cache (%LOCALAPPDATA%\linkremote) left behind by the
+    // self-extracting installer after update/install completes.
+    if is_cur_exe_the_installed() {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let portable_dir = PathBuf::from(local_app_data).join(&app_lower);
+            if portable_dir.is_dir() {
+                let cur_dir_lc = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| {
+                        p.parent()
+                            .map(|d| d.to_string_lossy().trim_end_matches('\\').to_lowercase())
+                    })
+                    .unwrap_or_default();
+                let portable_lc = portable_dir
+                    .to_string_lossy()
+                    .trim_end_matches('\\')
+                    .to_lowercase();
+                let is_self_dir = !portable_lc.is_empty()
+                    && (cur_dir_lc == portable_lc
+                        || cur_dir_lc.starts_with(&format!("{}\\", portable_lc)));
+                if !is_self_dir {
+                    match std::fs::remove_dir_all(&portable_dir) {
+                        Ok(_) => log::info!("Cleaned portable extraction cache: {:?}", portable_dir),
+                        Err(e) => log::debug!(
+                            "Skipped cleaning portable extraction cache {:?}: {}",
+                            portable_dir,
+                            e
+                        ),
                     }
                 }
             }

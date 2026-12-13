@@ -115,18 +115,19 @@ pub fn install_me(_options: String, _path: String, _silent: bool, _debug: bool) 
 }
 
 #[inline]
-pub fn update_me(_path: String) {
+pub fn update_me(_path: String) -> bool {
     #[cfg(windows)]
     {
         if let Ok(exe) = std::env::current_exe() {
             match crate::platform::windows::run_uac_wait(&exe.to_string_lossy(), "--update") {
                 Ok(Some(_)) => std::process::exit(0),
-                Ok(None) => return,
+                Ok(None) => return false,
                 Err(e) => log::error!("elevated update failed: {}", e),
             }
         }
     }
     goto_install();
+    true
 }
 
 #[inline]

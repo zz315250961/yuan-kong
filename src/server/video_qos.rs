@@ -400,16 +400,21 @@ impl VideoQoS {
         let current_ratio = self.ratio;
         let current_bitrate = self.bitrate();
 
-        // Calculate minimum ratio for high resolution (1Mbps baseline)
+        // Calculate minimum ratio for high resolution (1Mbps baseline for Balanced, 2Mbps for Best)
         let ratio_1mbps = if current_bitrate > 0 {
             Some((current_ratio * 1000.0 / current_bitrate as f32).max(BR_MIN_HIGH_RESOLUTION))
         } else {
             None
         };
+        let ratio_2mbps = if current_bitrate > 0 {
+            Some((current_ratio * 2000.0 / current_bitrate as f32).max(BR_MIN_HIGH_RESOLUTION))
+        } else {
+            None
+        };
 
-        // Calculate ratio for adding 150kbps bandwidth
-        let ratio_add_150kbps = if current_bitrate > 0 {
-            Some((current_bitrate + 150) as f32 * current_ratio / current_bitrate as f32)
+        // Calculate ratio for adding 500kbps bandwidth so recovery from transient spikes stays crisp
+        let ratio_add_500kbps = if current_bitrate > 0 {
+            Some((current_bitrate + 500) as f32 * current_ratio / current_bitrate as f32)
         } else {
             None
         };
@@ -417,11 +422,11 @@ impl VideoQoS {
         // Set minimum ratio based on quality mode
         let min = match target_quality {
             Quality::Best => {
-                // For Best quality, ensure minimum 1Mbps for high resolution
-                let mut min = BR_BEST / 2.5;
-                if let Some(ratio_1mbps) = ratio_1mbps {
-                    if min > ratio_1mbps {
-                        min = ratio_1mbps;
+                // For Best quality, keep at least ~2Mbps on high-resolution displays so text stays sharp
+                let mut min = BR_BEST / 1.8;
+                if let Some(ratio_2mbps) = ratio_2mbps {
+                    if min > ratio_2mbps {
+                        min = ratio_2mbps;
                     }
                 }
                 min.max(BR_MIN)
@@ -444,12 +449,12 @@ impl VideoQoS {
         let mut v = current_ratio * ratio_multiplier(tier, dynamic_screen);
 
         // Limit quality increase rate for better stability
-        if let Some(ratio_add_150kbps) = ratio_add_150kbps {
-            if v > ratio_add_150kbps
-                && ratio_add_150kbps > current_ratio
+        if let Some(ratio_add_500kbps) = ratio_add_500kbps {
+            if v > ratio_add_500kbps
+                && ratio_add_500kbps > current_ratio
                 && current_ratio >= BR_SPEED
             {
-                v = ratio_add_150kbps;
+                v = ratio_add_500kbps;
             }
         }
 
@@ -643,5 +648,29 @@ mod tests {
         assert!(!qos.capture_half_scale());
         assert!(qos.on_connection_close(8));
         assert!(qos.capture_half_scale());
+    }
+
+    #[test]
+    fn best_quality_recovers_faster_and_holds_higher_floor() {
+        let mut qos = connected_qos();
+        qos.user_image_quality(7, ImageQuality::Best.value());
+        qos.ratio = 1.0;
+        qos.store_bitrate(4_000);
+        if let Some(user) = qos.users.get_mut(&7) {
+            user.delay.delay_history = VecDeque::from([15, 15]);
+        }
+        qos.adjust_ratio(true);
+        // With a 500kbps recovery cap (vs old 150kbps), 4000kbps recovers +12.5% instead of +3.75%.
+        assert!(qos.ratio() > 1.10);
+
+        // Under severe congestion at 1080p, Best quality holds ~2Mbps floor instead of collapsing to 1Mbps.
+        qos.ratio = 0.9;
+        qos.store_bitrate(2_520);
+        if let Some(user) = qos.users.get_mut(&7) {
+            user.delay.delay_history = VecDeque::from([600, 600]);
+        }
+        qos.adjust_ratio(true);
+        let expected_2mbps_ratio = 0.9 * 2000.0 / 2520.0;
+        assert!((qos.ratio() - expected_2mbps_ratio).abs() < 0.01);
     }
 }

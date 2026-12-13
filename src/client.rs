@@ -2048,8 +2048,23 @@ impl LoginConfigHandler {
             .get("image-quality-explicit")
             .map(|s| s.as_str())
             == Some("Y");
-        if config.image_quality == "low" && !quality_explicit && config.info.platform != "Android" {
-            config.image_quality = "balanced".to_owned();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let should_upgrade_quality = matches!(config.image_quality.as_str(), "low" | "balanced")
+            && !quality_explicit
+            && config.info.platform != "Android";
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let should_upgrade_quality = config.image_quality == "low"
+            && !quality_explicit
+            && config.info.platform != "Android";
+        if should_upgrade_quality {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                config.image_quality = "best".to_owned();
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                config.image_quality = "balanced".to_owned();
+            }
             self.save_config(config);
         } else {
             self.config = config;
@@ -2850,6 +2865,14 @@ impl LoginConfigHandler {
             .get("image-quality-explicit")
             .map(|s| s.as_str())
             == Some("Y");
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if matches!(config.image_quality.as_str(), "low" | "balanced")
+            && !quality_explicit
+            && pi.platform != "Android"
+        {
+            config.image_quality = "best".to_owned();
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if config.image_quality == "low" && !quality_explicit && pi.platform != "Android" {
             config.image_quality = "balanced".to_owned();
         }
