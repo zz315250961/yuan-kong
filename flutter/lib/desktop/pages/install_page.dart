@@ -102,93 +102,83 @@ class _InstallPageState extends State<InstallPage> {
   }
 }
 
-class _InstallPageBody extends StatefulWidget {
-  const _InstallPageBody({Key? key}) : super(key: key);
+/// Pure, testable install/update/migrate wizard body with zero GetX Obx
+/// dependencies (prevents release-mode gray ErrorWidget when flags short-circuit).
+class InstallWizardView extends StatelessWidget {
+  final TextEditingController controller;
+  final bool isAlreadyInstalled;
+  final bool isUpgrade;
+  final String initialInstalledPath;
+  final bool hideRunWithoutInstall;
+  final bool startmenu;
+  final bool desktopicon;
+  final bool printer;
+  final bool showProgress;
+  final bool btnEnabled;
+  final String pathError;
+  final String appNameLabel;
+  final String Function(String) translateText;
+  final ValueChanged<bool> onStartMenuChanged;
+  final ValueChanged<bool> onDesktopIconChanged;
+  final ValueChanged<bool> onPrinterChanged;
+  final VoidCallback onSelectPath;
+  final VoidCallback onCancel;
+  final VoidCallback onRunWithoutInstall;
+  final VoidCallback onInstall;
 
-  @override
-  State<_InstallPageBody> createState() => _InstallPageBodyState();
-}
+  const InstallWizardView({
+    Key? key,
+    required this.controller,
+    required this.isAlreadyInstalled,
+    required this.isUpgrade,
+    required this.initialInstalledPath,
+    required this.hideRunWithoutInstall,
+    required this.startmenu,
+    required this.desktopicon,
+    required this.printer,
+    required this.showProgress,
+    required this.btnEnabled,
+    required this.pathError,
+    required this.appNameLabel,
+    this.translateText = translate,
+    required this.onStartMenuChanged,
+    required this.onDesktopIconChanged,
+    required this.onPrinterChanged,
+    required this.onSelectPath,
+    required this.onCancel,
+    required this.onRunWithoutInstall,
+    required this.onInstall,
+  }) : super(key: key);
 
-class _InstallPageBodyState extends State<_InstallPageBody>
-    with WindowListener {
-  late final TextEditingController controller;
-  late final bool isAlreadyInstalled;
-  late final bool isUpgrade;
-  late final String initialInstalledPath;
-
-  final RxBool startmenu = true.obs;
-  final RxBool desktopicon = true.obs;
-  final RxBool printer = false.obs;
-  final RxBool showProgress = false.obs;
-  final RxBool btnEnabled = true.obs;
-  final RxString currentPath = ''.obs;
-  final RxString pathError = ''.obs;
-
-  _InstallPageBodyState() {
-    isAlreadyInstalled = bind.mainIsInstalled();
-    isUpgrade = isAlreadyInstalled && bind.mainIsInstalledLowerVersion();
-    initialInstalledPath = bind.installInstallPath().trim();
-    controller = TextEditingController(text: initialInstalledPath);
-    currentPath.value = initialInstalledPath;
-    controller.addListener(() {
-      currentPath.value = controller.text;
-      if (pathError.value.isNotEmpty && controller.text.trim().isNotEmpty) {
-        pathError.value = '';
-      }
-    });
-    final installOptions = jsonDecode(bind.installInstallOptions());
-    startmenu.value = installOptions['STARTMENUSHORTCUTS'] != '0';
-    desktopicon.value = installOptions['DESKTOPSHORTCUTS'] != '0';
-    printer.value = installOptions['PRINTER'] == '1';
-  }
-
-  bool get _isSameAsInstalledPath {
+  bool _isSameAsInstalledPath(String currentText) {
     if (!isAlreadyInstalled || initialInstalledPath.isEmpty) return false;
-    return normalizeInstallPath(currentPath.value) ==
+    return normalizeInstallPath(currentText) ==
         normalizeInstallPath(initialInstalledPath);
   }
 
-  @override
-  void initState() {
-    windowManager.addListener(this);
-    super.initState();
-  }
-
-  @override
-  void dispose() {
-    controller.dispose();
-    windowManager.removeListener(this);
-    super.dispose();
-  }
-
-  @override
-  void onWindowClose() {
-    gFFI.close();
-    super.onWindowClose();
-    windowManager.setPreventClose(false);
-    windowManager.close();
-  }
-
-  Widget _buildOptionTile(RxBool option, {required String label}) {
+  Widget _buildOptionTile(
+    BuildContext context, {
+    required bool value,
+    required ValueChanged<bool> onChanged,
+    required String label,
+  }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return InkWell(
       borderRadius: BorderRadius.circular(8),
-      onTap: () => btnEnabled.value ? option.value = !option.value : null,
+      onTap: btnEnabled ? () => onChanged(!value) : null,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
         child: Row(
           children: [
-            Obx(
-              () => Checkbox(
-                visualDensity: const VisualDensity(horizontal: -4, vertical: -4),
-                value: option.value,
-                onChanged: (v) =>
-                    btnEnabled.value ? option.value = !option.value : null,
-              ).marginOnly(right: 10),
+            Checkbox(
+              visualDensity: const VisualDensity(horizontal: -4, vertical: -4),
+              value: value,
+              onChanged: btnEnabled ? (_) => onChanged(!value) : null,
             ),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(
-                translate(label),
+                label,
                 style: TextStyle(
                   fontSize: 13.5,
                   color: isDark
@@ -219,13 +209,13 @@ class _InstallPageBodyState extends State<_InstallPageBody>
 
     final outlinedStyle = OutlinedButton.styleFrom(
       textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+      padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       side: BorderSide(color: borderColor),
     );
     final primaryStyle = ElevatedButton.styleFrom(
       textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 20),
+      padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 20),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       elevation: 0,
     );
@@ -239,259 +229,369 @@ class _InstallPageBodyState extends State<_InstallPageBody>
 
     return Scaffold(
       backgroundColor: surfaceBg,
-      body: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+      body: ValueListenableBuilder<TextEditingValue>(
+        valueListenable: controller,
+        builder: (context, textValue, _) {
+          final samePath = _isSameAsInstalledPath(textValue.text);
+          final migrating = isAlreadyInstalled && !samePath;
+          final String tip = !isAlreadyInstalled
+              ? '支持直接输入或点击右侧「更改路径」选择任意盘符目录。'
+              : migrating
+                  ? '已更改目标目录：将安装到新位置并自动删除旧安装目录，原链接码、账号与设置保持不变。'
+                  : '原地无损更新：保留原链接码、账号与全部设置，更新后自动清理旧版本临时缓存。';
+          final String actionLabel = !isAlreadyInstalled
+              ? translateText('Accept and Install')
+              : (samePath
+                  ? (isUpgrade ? '立即无损更新' : '覆盖更新当前目录')
+                  : '迁移并安装到新位置');
+
+          return SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    headline,
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      color: strongText,
-                    ),
-                  ),
-                  if (isUpgrade) ...[
-                    const SizedBox(width: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: primary.withOpacity(isDark ? 0.22 : 0.10),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        '发现新版本',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: primary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                subtitle,
-                style: TextStyle(fontSize: 13, color: mutedText, height: 1.45),
-              ),
-              const SizedBox(height: 20),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: cardBg,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: borderColor),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      translate('Installation Path'),
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: strongText,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Obx(
-                            () => TextField(
-                              controller: controller,
-                              enabled: btnEnabled.value,
-                              style: TextStyle(fontSize: 13.5, color: strongText),
-                              decoration: InputDecoration(
-                                hintText: r'例如：D:\LinkRemote',
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 11),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(8),
-                                  borderSide: BorderSide(color: borderColor),
-                                ),
-                                enabledBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(8),
-                                  borderSide: BorderSide(color: borderColor),
-                                ),
-                                errorText: pathError.value.isEmpty
-                                    ? null
-                                    : pathError.value,
-                              ),
-                            ).workaroundFreezeLinuxMint(),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          headline,
+                          style: TextStyle(
+                            fontSize: 21,
+                            fontWeight: FontWeight.w700,
+                            color: strongText,
                           ),
                         ),
+                      ),
+                      if (isUpgrade) ...[
                         const SizedBox(width: 10),
-                        Obx(
-                          () => OutlinedButton.icon(
-                            icon: const Icon(Icons.folder_open_rounded,
-                                size: 17),
-                            onPressed:
-                                btnEnabled.value ? selectInstallPath : null,
-                            style: outlinedStyle,
-                            label: Text(translate('Change Path')),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: primary.withOpacity(isDark ? 0.22 : 0.10),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '发现新版本',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                        fontSize: 13, color: mutedText, height: 1.45),
+                  ),
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: borderColor),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          translateText('Installation Path'),
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: strongText,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: controller,
+                                enabled: btnEnabled,
+                                style: TextStyle(
+                                    fontSize: 13.5, color: strongText),
+                                decoration: InputDecoration(
+                                  hintText: r'例如：D:\LinkRemote',
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 11),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                    borderSide: BorderSide(color: borderColor),
+                                  ),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                    borderSide: BorderSide(color: borderColor),
+                                  ),
+                                  errorText:
+                                      pathError.isEmpty ? null : pathError,
+                                ),
+                              ).workaroundFreezeLinuxMint(),
+                            ),
+                            const SizedBox(width: 10),
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.folder_open_rounded,
+                                  size: 17),
+                              onPressed: btnEnabled ? onSelectPath : null,
+                              style: outlinedStyle,
+                              label: Text(translateText('Change Path')),
+                            ),
+                          ],
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Row(
+                            children: [
+                              Icon(
+                                migrating
+                                    ? Icons.drive_file_move_outline
+                                    : Icons.verified_user_outlined,
+                                size: 15,
+                                color: migrating ? primary : mutedText,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  tip,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: migrating ? primary : mutedText,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Divider(height: 1, color: borderColor),
+                        const SizedBox(height: 6),
+                        _buildOptionTile(
+                          context,
+                          value: startmenu,
+                          onChanged: onStartMenuChanged,
+                          label: translateText('Create start menu shortcuts'),
+                        ),
+                        _buildOptionTile(
+                          context,
+                          value: desktopicon,
+                          onChanged: onDesktopIconChanged,
+                          label: translateText('Create desktop icon'),
+                        ),
+                        _buildOptionTile(
+                          context,
+                          value: printer,
+                          onChanged: onPrinterChanged,
+                          label: translateText('Install {$appNameLabel} Printer'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF172030)
+                          : const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: borderColor),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.info_outline_rounded,
+                            size: 18, color: mutedText),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            translateText('agreement_tip'),
+                            style: TextStyle(
+                                fontSize: 12.5, color: mutedText, height: 1.4),
                           ),
                         ),
                       ],
                     ),
-                    Obx(() {
-                      final bool migrating =
-                          isAlreadyInstalled && !_isSameAsInstalledPath;
-                      final String tip = !isAlreadyInstalled
-                          ? '支持直接输入或点击右侧「更改路径」选择任意盘符目录。'
-                          : migrating
-                              ? '已更改目标目录：将安装到新位置并自动删除旧安装目录，原链接码、账号与设置保持不变。'
-                              : '原地无损更新：保留原链接码、账号与全部设置，更新后自动清理旧版本临时缓存。';
-                      return Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Row(
-                          children: [
-                            Icon(
-                              migrating
-                                  ? Icons.drive_file_move_outline
-                                  : Icons.verified_user_outlined,
-                              size: 15,
-                              color: migrating ? primary : mutedText,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                tip,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: migrating ? primary : mutedText,
-                                ),
-                              ),
-                            ),
-                          ],
+                  ),
+                  const SizedBox(height: 16),
+                  if (showProgress)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 12),
+                      child: LinearProgressIndicator(),
+                    ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton(
+                          onPressed: btnEnabled ? onCancel : null,
+                          style: outlinedStyle,
+                          child: Text(translateText('Cancel')),
                         ),
-                      );
-                    }),
-                    const SizedBox(height: 12),
-                    Divider(height: 1, color: borderColor),
-                    const SizedBox(height: 8),
-                    _buildOptionTile(startmenu,
-                        label: 'Create start menu shortcuts'),
-                    _buildOptionTile(desktopicon, label: 'Create desktop icon'),
-                    _buildOptionTile(printer,
-                        label: 'Install {$appName} Printer'),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF172030)
-                      : const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: borderColor),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.info_outline_rounded,
-                        size: 18, color: mutedText),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        translate('agreement_tip'),
-                        style: TextStyle(
-                            fontSize: 12.5, color: mutedText, height: 1.4),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 20),
-              Row(
-                children: [
-                  Expanded(
-                    // Do not wrap LinearProgressIndicator in Offstage
-                    child: Obx(() => showProgress.value
-                        ? const LinearProgressIndicator().marginOnly(right: 12)
-                        : const SizedBox.shrink()),
-                  ),
-                  Obx(
-                    () => OutlinedButton(
-                      onPressed:
-                          btnEnabled.value ? () => windowManager.close() : null,
-                      style: outlinedStyle,
-                      child: Text(translate('Cancel')),
-                    ).marginOnly(right: 10),
-                  ),
-                  Offstage(
-                    offstage: isAlreadyInstalled ||
-                        bind.installShowRunWithoutInstall(),
-                    child: Obx(
-                      () => OutlinedButton.icon(
-                        icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                        label: Text(translate('Run without install')),
-                        onPressed: btnEnabled.value
-                            ? () => bind.installRunWithoutInstall()
-                            : null,
-                        style: outlinedStyle,
-                      ).marginOnly(right: 10),
+                        if (!hideRunWithoutInstall)
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.play_arrow_rounded, size: 17),
+                            label: Text(translateText('Run without install')),
+                            onPressed: btnEnabled ? onRunWithoutInstall : null,
+                            style: outlinedStyle,
+                          ),
+                        ElevatedButton.icon(
+                          icon: Icon(
+                            samePath
+                                ? Icons.system_update_alt
+                                : Icons.done_rounded,
+                            size: 17,
+                          ),
+                          label: Text(actionLabel),
+                          onPressed: btnEnabled ? onInstall : null,
+                          style: primaryStyle,
+                        ),
+                      ],
                     ),
                   ),
-                  Obx(() {
-                    final bool samePath = _isSameAsInstalledPath;
-                    final String actionLabel = !isAlreadyInstalled
-                        ? translate('Accept and Install')
-                        : (samePath
-                            ? (isUpgrade ? '立即无损更新' : '覆盖更新当前目录')
-                            : '迁移并安装到新位置');
-                    return ElevatedButton.icon(
-                      icon: Icon(
-                        samePath ? Icons.system_update_alt : Icons.done_rounded,
-                        size: 17,
-                      ),
-                      label: Text(actionLabel),
-                      onPressed: btnEnabled.value ? install : null,
-                      style: primaryStyle,
-                    );
-                  }),
                 ],
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
+    );
+  }
+}
+
+class _InstallPageBody extends StatefulWidget {
+  const _InstallPageBody({Key? key}) : super(key: key);
+
+  @override
+  State<_InstallPageBody> createState() => _InstallPageBodyState();
+}
+
+class _InstallPageBodyState extends State<_InstallPageBody>
+    with WindowListener {
+  late final TextEditingController controller;
+  late final bool isAlreadyInstalled;
+  late final bool isUpgrade;
+  late final String initialInstalledPath;
+
+  bool startmenu = true;
+  bool desktopicon = true;
+  bool printer = false;
+  bool showProgress = false;
+  bool btnEnabled = true;
+  String pathError = '';
+
+  _InstallPageBodyState() {
+    isAlreadyInstalled = bind.mainIsInstalled();
+    isUpgrade = isAlreadyInstalled && bind.mainIsInstalledLowerVersion();
+    initialInstalledPath = bind.installInstallPath().trim();
+    controller = TextEditingController(text: initialInstalledPath);
+    controller.addListener(() {
+      if (pathError.isNotEmpty && controller.text.trim().isNotEmpty) {
+        setState(() {
+          pathError = '';
+        });
+      }
+    });
+    final installOptions = jsonDecode(bind.installInstallOptions());
+    startmenu = installOptions['STARTMENUSHORTCUTS'] != '0';
+    desktopicon = installOptions['DESKTOPSHORTCUTS'] != '0';
+    printer = installOptions['PRINTER'] == '1';
+  }
+
+  bool get _isSameAsInstalledPath {
+    if (!isAlreadyInstalled || initialInstalledPath.isEmpty) return false;
+    return normalizeInstallPath(controller.text) ==
+        normalizeInstallPath(initialInstalledPath);
+  }
+
+  @override
+  void initState() {
+    windowManager.addListener(this);
+    super.initState();
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    windowManager.removeListener(this);
+    super.dispose();
+  }
+
+  @override
+  void onWindowClose() {
+    gFFI.close();
+    super.onWindowClose();
+    windowManager.setPreventClose(false);
+    windowManager.close();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return InstallWizardView(
+      controller: controller,
+      isAlreadyInstalled: isAlreadyInstalled,
+      isUpgrade: isUpgrade,
+      initialInstalledPath: initialInstalledPath,
+      hideRunWithoutInstall:
+          isAlreadyInstalled || bind.installShowRunWithoutInstall(),
+      startmenu: startmenu,
+      desktopicon: desktopicon,
+      printer: printer,
+      showProgress: showProgress,
+      btnEnabled: btnEnabled,
+      pathError: pathError,
+      appNameLabel: appName,
+      onStartMenuChanged: (v) => setState(() => startmenu = v),
+      onDesktopIconChanged: (v) => setState(() => desktopicon = v),
+      onPrinterChanged: (v) => setState(() => printer = v),
+      onSelectPath: selectInstallPath,
+      onCancel: () => windowManager.close(),
+      onRunWithoutInstall: () => bind.installRunWithoutInstall(),
+      onInstall: install,
     );
   }
 
   void install() {
     final targetPath = controller.text.trim();
     if (targetPath.isEmpty) {
-      pathError.value = '请输入或选择有效的安装目录';
+      setState(() {
+        pathError = '请输入或选择有效的安装目录';
+      });
       return;
     }
-    pathError.value = '';
-    btnEnabled.value = false;
-    showProgress.value = true;
+    setState(() {
+      pathError = '';
+      btnEnabled = false;
+      showProgress = true;
+    });
 
     if (isAlreadyInstalled && _isSameAsInstalledPath) {
       final started = bind.mainUpdateMe();
-      if (!started) {
-        btnEnabled.value = true;
-        showProgress.value = false;
+      if (!started && mounted) {
+        setState(() {
+          btnEnabled = true;
+          showProgress = false;
+        });
       }
       return;
     }
 
     String args = '';
-    if (startmenu.value) args += ' startmenu';
-    if (desktopicon.value) args += ' desktopicon';
-    if (printer.value) args += ' printer';
+    if (startmenu) args += ' startmenu';
+    if (desktopicon) args += ' desktopicon';
+    if (printer) args += ' printer';
     bind.installInstallMe(options: args, path: targetPath);
   }
 
@@ -500,8 +600,8 @@ class _InstallPageBodyState extends State<_InstallPageBody>
     final String? picked = await FilePicker.platform
         .getDirectoryPath(initialDirectory: initialDir);
     if (picked != null && picked.trim().isNotEmpty) {
-      final appName = await bind.mainGetAppName();
-      controller.text = appendAppNameIfNeeded(picked, appName);
+      final resolvedAppName = await bind.mainGetAppName();
+      controller.text = appendAppNameIfNeeded(picked, resolvedAppName);
     }
   }
 }

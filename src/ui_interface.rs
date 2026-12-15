@@ -1335,12 +1335,21 @@ pub fn account_auth_result() -> String {
 #[cfg(feature = "flutter")]
 pub fn set_user_default_option(key: String, value: String) {
     use hbb_common::config::UserDefaultConfig;
+    let is_view_style = key == config::keys::OPTION_VIEW_STYLE;
     UserDefaultConfig::load().set(key, value);
+    if is_view_style {
+        Config::set_option("default-view-style-explicit".to_owned(), "Y".to_owned());
+    }
 }
 
 #[cfg(feature = "flutter")]
 pub fn get_user_default_option(key: String) -> String {
     use hbb_common::config::UserDefaultConfig;
+    if key == config::keys::OPTION_VIEW_STYLE
+        && Config::get_option("default-view-style-explicit") != "Y"
+    {
+        return "adaptive".to_owned();
+    }
     UserDefaultConfig::load().get(&key)
 }
 

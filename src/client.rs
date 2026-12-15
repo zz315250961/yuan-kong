@@ -2043,6 +2043,7 @@ impl LoginConfigHandler {
         self.conn_type = conn_type;
         let mut config = self.load_config();
         self.remember = !config.password.is_empty();
+        let mut config_changed = false;
         let quality_explicit = config
             .options
             .get("image-quality-explicit")
@@ -2065,6 +2066,27 @@ impl LoginConfigHandler {
             {
                 config.image_quality = "balanced".to_owned();
             }
+            config_changed = true;
+        }
+
+        let view_style_explicit = config
+            .options
+            .get("view-style-explicit")
+            .map(|s| s.as_str())
+            == Some("Y");
+        if !view_style_explicit {
+            let default_view_style = if Config::get_option("default-view-style-explicit") == "Y" {
+                hbb_common::config::UserDefaultConfig::load().get(keys::OPTION_VIEW_STYLE)
+            } else {
+                "adaptive".to_owned()
+            };
+            if config.view_style != default_view_style {
+                config.view_style = default_view_style;
+                config_changed = true;
+            }
+        }
+
+        if config_changed {
             self.save_config(config);
         } else {
             self.config = config;
@@ -2192,6 +2214,9 @@ impl LoginConfigHandler {
     pub fn save_view_style(&mut self, value: String) {
         let mut config = self.load_config();
         config.view_style = value;
+        config
+            .options
+            .insert("view-style-explicit".to_owned(), "Y".to_owned());
         self.save_config(config);
     }
 

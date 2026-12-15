@@ -72,6 +72,113 @@ void main() {
     });
   });
 
+  group('InstallWizardView rendering regression', () {
+    testWidgets('fresh install renders cleanly with zero ErrorWidget at 800x600',
+        (tester) async {
+      tester.view.physicalSize = const Size(800, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final controller =
+          TextEditingController(text: r'C:\Program Files\LinkRemote');
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: InstallWizardView(
+            controller: controller,
+            isAlreadyInstalled: false,
+            isUpgrade: false,
+            initialInstalledPath: r'C:\Program Files\LinkRemote',
+            hideRunWithoutInstall: false,
+            startmenu: true,
+            desktopicon: true,
+            printer: false,
+            showProgress: false,
+            btnEnabled: true,
+            pathError: '',
+            appNameLabel: 'LinkRemote',
+            translateText: (s) => s,
+            onStartMenuChanged: (_) {},
+            onDesktopIconChanged: (_) {},
+            onPrinterChanged: (_) {},
+            onSelectPath: () {},
+            onCancel: () {},
+            onRunWithoutInstall: () {},
+            onInstall: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ErrorWidget), findsNothing);
+      expect(find.text('安装 LinkRemote'), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.textContaining('支持直接输入或点击右侧'), findsOneWidget);
+      expect(find.byType(Checkbox), findsNWidgets(3));
+      expect(tester.getTopLeft(find.byType(TextField)).dy, greaterThan(0));
+      expect(
+        tester.getBottomRight(find.text('Accept and Install')).dy,
+        lessThanOrEqualTo(600),
+      );
+    });
+
+    testWidgets('upgrade mode switches CTA cleanly when install path changes',
+        (tester) async {
+      tester.view.physicalSize = const Size(800, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final controller =
+          TextEditingController(text: r'C:\Program Files\LinkRemote');
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: InstallWizardView(
+            controller: controller,
+            isAlreadyInstalled: true,
+            isUpgrade: true,
+            initialInstalledPath: r'C:\Program Files\LinkRemote',
+            hideRunWithoutInstall: true,
+            startmenu: true,
+            desktopicon: true,
+            printer: false,
+            showProgress: false,
+            btnEnabled: true,
+            pathError: '',
+            appNameLabel: 'LinkRemote',
+            translateText: (s) => s,
+            onStartMenuChanged: (_) {},
+            onDesktopIconChanged: (_) {},
+            onPrinterChanged: (_) {},
+            onSelectPath: () {},
+            onCancel: () {},
+            onRunWithoutInstall: () {},
+            onInstall: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ErrorWidget), findsNothing);
+      expect(find.text('立即无损更新'), findsOneWidget);
+      expect(find.textContaining('原地无损更新：保留原链接码'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), r'D:\Apps\LinkRemote');
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ErrorWidget), findsNothing);
+      expect(find.text('迁移并安装到新位置'), findsOneWidget);
+      expect(find.textContaining('已更改目标目录'), findsOneWidget);
+    });
+  });
+
   group('RemoteToolbarStyle contrast & readability', () {
     for (final brightness in Brightness.values) {
       test('all button tones meet WCAG AA (>= 4.5:1) in $brightness mode', () {
