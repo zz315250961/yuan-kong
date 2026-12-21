@@ -284,11 +284,12 @@ input:focus, select:focus, textarea:focus {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
+  gap: 10px;
+  padding: 16px 16px 12px;
   border-radius: 16px;
   background: var(--surface);
   border: 1px solid var(--border);
+  min-height: 186px;
   transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .device-card:hover {
@@ -408,15 +409,51 @@ input:focus, select:focus, textarea:focus {
   margin-top: -4px;
 }
 .card-actions {
+  margin-top: auto;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
+  flex-direction: column;
+  gap: 8px;
 }
 .card-actions .btn-connect {
-  flex: 1 1 110px;
-  padding: 9px 10px;
-  font-size: 13px;
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  font-size: 13.5px;
+  border-radius: 10px;
+}
+.card-util-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.util-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.util-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+.util-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.util-btn.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
 }
 
 /* ---- Session Screen ---- */
@@ -518,6 +555,9 @@ input:focus, select:focus, textarea:focus {
 }
 
 #remote-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
   display: block;
   transform-origin: 0 0;
   background: #000;

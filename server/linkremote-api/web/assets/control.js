@@ -1331,9 +1331,12 @@ class WebRemoteController {
         this.startConnect(String(d.id).replace(/\s+/g, ''), '');
       });
 
+      const utilRow = document.createElement('div');
+      utilRow.className = 'card-util-row';
+
       const renameBtn = document.createElement('button');
       renameBtn.type = 'button';
-      renameBtn.className = 'btn btn-ghost btn-sm';
+      renameBtn.className = 'util-btn';
       renameBtn.textContent = '重命名';
       renameBtn.addEventListener('click', async () => {
         const currentName = info.device_name || d.id || '';
@@ -1360,8 +1363,8 @@ class WebRemoteController {
 
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
-      copyBtn.className = 'btn btn-ghost btn-sm';
-      copyBtn.textContent = '复制';
+      copyBtn.className = 'util-btn';
+      copyBtn.textContent = '复制 ID';
       copyBtn.disabled = !canCtrl;
       copyBtn.addEventListener('click', async () => {
         try {
@@ -1372,7 +1375,7 @@ class WebRemoteController {
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.className = 'btn btn-danger-ghost btn-sm';
+      delBtn.className = 'util-btn danger';
       delBtn.textContent = '删除';
       delBtn.addEventListener('click', async () => {
         if (!window.confirm(`确定从「我的设备」中删除 ${info.device_name || d.id}？`)) return;
@@ -1393,7 +1396,8 @@ class WebRemoteController {
         }
       });
 
-      actions.append(ctrlBtn, renameBtn, copyBtn, delBtn);
+      utilRow.append(renameBtn, copyBtn, delBtn);
+      actions.append(ctrlBtn, utilRow);
       card.append(top, meta);
       if (switchedHint) card.append(switchedHint);
       card.append(actions);
