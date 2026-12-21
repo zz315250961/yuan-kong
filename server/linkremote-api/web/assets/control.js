@@ -1118,6 +1118,7 @@ class WebRemoteController {
       },
     });
     this.sendProto(encodeLoginRequest({
+      username: this.peerId,
       passwordBytes,
       myId: 'web-controller',
       myName: 'LinkRemote Web',

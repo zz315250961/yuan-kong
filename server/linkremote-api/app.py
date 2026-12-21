@@ -1017,6 +1017,13 @@ class Handler(BaseHTTPRequestHandler):
                 "SELECT * FROM devices WHERE user_id = ? ORDER BY last_login DESC",
                 (user["id"],),
             ).fetchall()
+            latest_by_id = {
+                r["clean_id"]: r["latest"]
+                for r in conn.execute(
+                    "SELECT REPLACE(TRIM(id), ' ', '') AS clean_id, MAX(last_login) AS latest "
+                    "FROM devices WHERE TRIM(id) != '' GROUP BY clean_id"
+                ).fetchall()
+            }
         data = []
         now_utc = datetime.datetime.now(datetime.timezone.utc)
         for r in rows:
@@ -1028,7 +1035,8 @@ class Handler(BaseHTTPRequestHandler):
                 "device_name": r["device_name"],
             }
             controller_only = r["os"].lower() in ("ios", "ipados")
-            last_login = r["last_login"] or ""
+            clean_id = device_id.replace(" ", "")
+            last_login = latest_by_id.get(clean_id) or (r["last_login"] or "")
             online = False
             if not controller_only and last_login:
                 try:

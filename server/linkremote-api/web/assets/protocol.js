@@ -320,8 +320,9 @@ export function encodeOptionMessage({
   return w.finish();
 }
 
-export function encodeLoginRequest({ passwordBytes, myId = 'web-controller', myName = 'LinkRemote Web', option, version = '1.0.52', myPlatform = 'Web' }) {
+export function encodeLoginRequest({ username = '', passwordBytes, myId = 'web-controller', myName = 'LinkRemote Web', option, version = '1.0.52', myPlatform = 'Web' }) {
   const w = new Writer()
+    .stringField(1, username)
     .bytesField(2, passwordBytes)
     .stringField(4, myId)
     .stringField(5, myName);
