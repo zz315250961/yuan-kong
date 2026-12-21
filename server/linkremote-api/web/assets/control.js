@@ -126,7 +126,8 @@ function wsUrl(path) {
 }
 
 function apiPrefix() {
-  return location.pathname.startsWith('/remote/') ? '/remote' : '';
+  // Server session cookie is scoped to Path=/remote; always call /remote/api/*.
+  return '/remote';
 }
 
 function toast(msg, ms = 2200) {

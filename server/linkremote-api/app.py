@@ -85,7 +85,7 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 VALID_PURPOSES = ("register", "reset", "change_email")
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8", "no-cache"),
-    "/manage": ("manage.html", "text/html; charset=utf-8", "no-cache"),
+    "/manage": ("control.html", "text/html; charset=utf-8", "no-cache"),
     "/control": ("control.html", "text/html; charset=utf-8", "no-cache"),
     "/manifest.webmanifest": (
         "manifest.webmanifest",
