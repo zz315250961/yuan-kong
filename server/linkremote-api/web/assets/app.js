@@ -147,16 +147,17 @@ function renderDevice(device) {
   icon.append(svg);
   name.append(icon, document.createTextNode(info.device_name || device.id || '未命名设备'));
 
-  const status = document.createElement('span');
-  status.className = 'device-status';
-  status.textContent = '已绑定';
   const controllerOnly = device.controller_only === true || ['ios', 'ipados'].includes(String(info.os || '').toLowerCase());
+  const isOnline = device.online === true || device.status === 1;
+  const status = document.createElement('span');
+  status.className = controllerOnly ? 'device-status' : (isOnline ? 'device-status is-online' : 'device-status is-offline');
+  status.textContent = controllerOnly ? '仅控制端' : (isOnline ? '在线' : '离线');
   const canCopyId = Boolean(device.id) && !controllerOnly && device.can_connect !== false;
 
   const actions = document.createElement('div');
   const controlBtn = actionButton('网页控制', () => {
     const url = `/remote/control?id=${encodeURIComponent(device.id)}&auto=1`;
-    window.open(url, '_blank', 'noopener');
+    location.href = url;
   });
   controlBtn.disabled = !canCopyId;
   const copyBtn = actionButton('复制 ID', async () => {

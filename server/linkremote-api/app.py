@@ -1018,6 +1018,7 @@ class Handler(BaseHTTPRequestHandler):
                 (user["id"],),
             ).fetchall()
         data = []
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
         for r in rows:
             device_id = r["id"].strip()
             if device_id in ("0", "NA", "null", "unknown"):
@@ -1026,22 +1027,40 @@ class Handler(BaseHTTPRequestHandler):
                 "os": r["os"],
                 "device_name": r["device_name"],
             }
+            controller_only = r["os"].lower() in ("ios", "ipados")
+            last_login = r["last_login"] or ""
+            online = False
+            if not controller_only and last_login:
+                try:
+                    ts = last_login.strip()
+                    if ts.endswith("Z"):
+                        ts = ts[:-1] + "+00:00"
+                    dt = datetime.datetime.fromisoformat(ts)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=datetime.timezone.utc)
+                    online = (now_utc - dt.astimezone(datetime.timezone.utc)).total_seconds() <= 180
+                except (ValueError, TypeError):
+                    online = False
             data.append(
                 {
                     "id": device_id,
                     "uuid": r["uuid"],
                     "info": info,
-                    # Binding/last login is not a live rendezvous presence probe.
-                    "status": None,
-                    "can_connect": bool(device_id) and r["os"].lower() not in ("ios", "ipados"),
-                    "controller_only": r["os"].lower() in ("ios", "ipados"),
-                    "last_login": r["last_login"],
+                    # Derived from authenticated /api/heartbeat freshness (<= 180s).
+                    "status": 1 if online else 0,
+                    "online": online,
+                    "can_connect": bool(device_id) and not controller_only,
+                    "controller_only": controller_only,
+                    "last_login": last_login,
                     "user": user["email"],
                     "user_name": user["email"],
                     "device_group_name": None,
                     "note": "",
                 }
             )
+        online_first = sorted([d for d in data if d["online"]], key=lambda d: d["last_login"] or "", reverse=True)
+        offline_rest = sorted([d for d in data if not d["online"]], key=lambda d: d["last_login"] or "", reverse=True)
+        data = online_first + offline_rest
         self._send_json({"total": len(data), "data": data})
 
     def handle_same_account_issue(self):

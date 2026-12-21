@@ -3,68 +3,93 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="description" content="LinkRemote 网页远控客户端，支持 iPhone、鸿蒙、安卓与电脑浏览器高清操控远程桌面。">
-  <meta name="theme-color" content="#0b0f17">
+  <meta name="description" content="LinkRemote 网页远控工作台，统一查看设备在线状态、免密一键远控，支持 iPhone、鸿蒙、安卓与电脑浏览器。">
+  <meta name="theme-color" content="#080d17">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="LinkRemote">
-  <title>网页远控｜LinkRemote</title>
+  <title>LinkRemote 远控工作台</title>
   <link rel="manifest" href="/remote/manifest.webmanifest">
   <link rel="icon" href="/remote/assets/app-icon.png">
   <link rel="apple-touch-icon" href="/remote/assets/app-icon.png">
-  <link rel="stylesheet" href="/remote/assets/control.css?v=20261221">
+  <link rel="stylesheet" href="/remote/assets/control.css?v=20261221b">
   <script src="/remote/assets/tweetnacl.min.js"></script>
-  <script type="module" src="/remote/assets/control.js?v=20261221"></script>
+  <script type="module" src="/remote/assets/control.js?v=20261221b"></script>
 </head>
 <body>
-  <section id="connect-screen" class="connect-screen">
-    <div class="connect-card">
-      <div class="brand-row">
+  <!-- Single-page unified Hub: Device list + Quick connect + Account -->
+  <section id="connect-screen" class="hub-screen">
+    <header class="hub-header">
+      <div class="hub-brand">
         <img src="/remote/assets/app-icon.png" alt="LinkRemote">
         <div>
-          <h1>LinkRemote 网页远控</h1>
-          <p>支持 iPhone / 鸿蒙 / 安卓 / 电脑浏览器 · 端到端加密</p>
+          <h1>LinkRemote</h1>
+          <span class="hub-sub">网页远控工作台 · 端到端加密</span>
         </div>
       </div>
+      <div class="hub-header-actions">
+        <span id="codec-badge" class="codec-badge">检测解码…</span>
+        <span id="online-pill" class="online-pill" hidden>0 台在线</span>
+        <button id="hub-refresh-btn" class="icon-btn" type="button" title="刷新设备在线状态" hidden>刷新</button>
+        <button id="hub-auth-btn" class="btn btn-ghost btn-sm" type="button">登录</button>
+        <a id="manage-link" class="btn btn-ghost btn-sm" href="/remote/manage">账号管理</a>
+      </div>
+    </header>
 
-      <form id="connect-form">
-        <div class="field">
-          <label for="peer-id">目标设备 ID</label>
-          <input id="peer-id" name="peerId" type="text" inputmode="numeric" autocomplete="off" placeholder="例如 1944286279" required>
-        </div>
-        <div class="field">
-          <label for="peer-password">连接密码（同账号登录可留空免密）</label>
-          <input id="peer-password" name="password" type="password" autocomplete="current-password" placeholder="留空将优先尝试同账号免密直连">
-        </div>
-        <div class="row-2">
-          <div class="field">
+    <main class="hub-main">
+      <!-- Quick Connect Strip -->
+      <section class="quick-card">
+        <form id="connect-form" class="quick-form">
+          <div class="quick-field quick-id">
+            <label for="peer-id">目标设备 ID</label>
+            <input id="peer-id" name="peerId" type="text" inputmode="numeric" autocomplete="off" placeholder="输入设备 ID，如 1944286279" required>
+          </div>
+          <div class="quick-field quick-pwd">
+            <label for="peer-password">连接密码（同账号留空免密）</label>
+            <input id="peer-password" name="password" type="password" autocomplete="current-password" placeholder="可留空">
+          </div>
+          <div class="quick-field quick-opt">
             <label for="quality-select">画质</label>
             <select id="quality-select">
-              <option value="4" selected>超清优先（推荐）</option>
+              <option value="4" selected>超清</option>
               <option value="3">均衡</option>
-              <option value="2">流畅省流</option>
+              <option value="2">流畅</option>
             </select>
           </div>
-          <div class="field">
+          <div class="quick-field quick-opt">
             <label for="fps-select">帧率</label>
             <select id="fps-select">
-              <option value="30" selected>30 FPS（稳定）</option>
-              <option value="60">60 FPS（高刷）</option>
+              <option value="30" selected>30 FPS</option>
+              <option value="60">60 FPS</option>
             </select>
           </div>
+          <button id="connect-btn" class="btn btn-primary quick-submit" type="submit">立即连接</button>
+        </form>
+        <div id="connect-status" class="status-banner" hidden></div>
+      </section>
+
+      <!-- My Devices Card Grid -->
+      <section class="devices-section">
+        <div class="devices-head">
+          <div>
+            <h2>我的设备</h2>
+            <p id="devices-subtitle" class="muted">登录后自动显示账号下设备并实时更新在线状态，点一下即在本页控制。</p>
+          </div>
+          <input id="hub-search" class="hub-search" type="search" placeholder="搜索设备名或 ID" autocomplete="off" hidden>
         </div>
-        <button id="connect-btn" class="btn btn-primary" type="submit">连接远程桌面</button>
-      </form>
 
-      <div id="connect-status" class="status-banner" hidden></div>
+        <div id="hub-login-cta" class="empty-card">
+          <h3>登录后一键免密远控我的设备</h3>
+          <p class="muted">同一账号在电脑/手机登录后，无需记住 ID 和密码，直接点击设备卡片即可在当前页面开始控制。</p>
+          <button id="cta-login-btn" class="btn btn-primary btn-auto" type="button">登录账号</button>
+        </div>
 
-      <div class="connect-footer">
-        <span id="codec-badge" class="codec-badge">检测解码能力…</span>
-        <a id="manage-link" href="/remote/manage">我的设备 / 登录</a>
-      </div>
-    </div>
+        <div id="device-grid" class="device-grid" hidden></div>
+      </section>
+    </main>
   </section>
 
+  <!-- Remote Session Canvas (Same Page, Zero New Tabs!) -->
   <section id="session-screen" class="session-screen" hidden>
     <div id="viewport" class="viewport">
       <canvas id="remote-canvas"></canvas>
@@ -76,6 +101,7 @@
     <button id="tb-toggle" class="tb-toggle" type="button" title="收起/展开工具栏" aria-label="收起或展开工具栏">⋯</button>
 
     <div id="toolbar" class="toolbar" role="toolbar" aria-label="远控工具栏">
+      <button id="btn-back" class="tb-btn tb-back" type="button">← 设备</button>
       <span id="tb-stat" class="tb-stat">连接中</span>
       <button id="btn-mode" class="tb-btn active" type="button">触控</button>
       <button id="btn-keyboard" class="tb-btn" type="button">键盘</button>
@@ -108,6 +134,27 @@
 
     <textarea id="ime-input" class="ime-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="远程键盘输入"></textarea>
   </section>
+
+  <!-- Inline Login Dialog (stay on the same page!) -->
+  <dialog id="login-dialog" class="ctrl-dialog">
+    <form id="login-form">
+      <h2>登录 LinkRemote 账号</h2>
+      <p class="dialog-note">登录后即可查看设备实时在线状态并免密一键远控。</p>
+      <div class="field">
+        <label for="login-email">邮箱</label>
+        <input id="login-email" type="email" autocomplete="username" placeholder="name@example.com" required>
+      </div>
+      <div class="field">
+        <label for="login-password">密码</label>
+        <input id="login-password" type="password" autocomplete="current-password" required>
+      </div>
+      <div id="login-error" class="status-banner error" hidden></div>
+      <div class="dialog-actions">
+        <button id="login-cancel" class="btn" type="button">取消</button>
+        <button id="login-submit" class="btn btn-primary btn-auto" type="submit">登录</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="password-dialog" class="ctrl-dialog">
     <form id="password-form">

@@ -95,7 +95,12 @@ tbody tr:hover td { background: #fafbff; }
 td { max-width: 360px; overflow-wrap: anywhere; }
 td > div { display: flex; flex-wrap: wrap; }
 .device-id { font-variant-numeric: tabular-nums; letter-spacing: .04em; }
-.device-status { display: inline-flex; align-items: center; gap: 8px; color: #3f4652; font-weight: 650; }
+.device-status.is-online { color: #059669; font-weight: 600; }
+.device-status.is-online::before { background: #10b981; }
+.device-status.is-offline { color: #64748b; }
+.device-status.is-offline::before { background: #94a3b8; }
+.device-status {
+ display: inline-flex; align-items: center; gap: 8px; color: #3f4652; font-weight: 650; }
 .device-status::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--mint); }
 .table-action { min-height: 44px; border-color: transparent; padding: 5px 7px; color: var(--cobalt); background: transparent; }
 .table-action.remove { color: var(--danger); }

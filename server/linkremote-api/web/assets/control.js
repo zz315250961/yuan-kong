@@ -66,6 +66,22 @@ const els = {
   btnFullscreen: $('#btn-fullscreen'),
   btnRefresh: $('#btn-refresh'),
   btnDisconnect: $('#btn-disconnect'),
+  btnBack: $('#btn-back'),
+  hubRefreshBtn: $('#hub-refresh-btn'),
+  hubAuthBtn: $('#hub-auth-btn'),
+  ctaLoginBtn: $('#cta-login-btn'),
+  onlinePill: $('#online-pill'),
+  devicesSubtitle: $('#devices-subtitle'),
+  hubSearch: $('#hub-search'),
+  hubLoginCta: $('#hub-login-cta'),
+  deviceGrid: $('#device-grid'),
+  loginDialog: $('#login-dialog'),
+  loginForm: $('#login-form'),
+  loginEmail: $('#login-email'),
+  loginPassword: $('#login-password'),
+  loginError: $('#login-error'),
+  loginCancel: $('#login-cancel'),
+  loginSubmit: $('#login-submit'),
   imeInput: $('#ime-input'),
   passwordDialog: $('#password-dialog'),
   passwordForm: $('#password-form'),
@@ -172,6 +188,9 @@ class WebRemoteController {
     this.displayHeight = 1080;
 
     // Input & viewport state
+    this.user = null;
+    this.devices = [];
+    this.hubPollTimer = null;
     this.mode = 'touch'; // 'touch' | 'trackpad'
     this.scale = 1;
     this.offsetX = 0;
@@ -218,6 +237,13 @@ class WebRemoteController {
     window.addEventListener('resize', () => {
       if (this.fitMode) this._applyFitTransform();
     });
+
+    await this._loadHubSession();
+    this.hubPollTimer = setInterval(() => {
+      if (this.user && !this.loggedIn && els.sessionScreen.hidden) {
+        this._loadHubDevices(true);
+      }
+    }, 20000);
 
     if (idParam && params.get('auto') === '1' && this.codecSupport.webcodecs) {
       this.startConnect(idParam, '');
@@ -331,6 +357,63 @@ class WebRemoteController {
     els.btnDisconnect.addEventListener('click', () => {
       this.disconnect(true);
     });
+    els.btnBack.addEventListener('click', () => {
+      this.disconnect(true);
+      if (this.user) this._loadHubDevices(true);
+    });
+
+    const openLogin = () => {
+      els.loginError.hidden = true;
+      els.loginPassword.value = '';
+      els.loginDialog.showModal();
+      els.loginEmail.focus();
+    };
+    els.ctaLoginBtn.addEventListener('click', openLogin);
+    els.hubAuthBtn.addEventListener('click', async () => {
+      if (!this.user) {
+        openLogin();
+        return;
+      }
+      if (!confirm(`确定退出账号 ${this.user.email || ''}？`)) return;
+      try {
+        await fetch(`${apiPrefix()}/api/web/logout`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      } catch (_) {}
+      this.user = null;
+      this.devices = [];
+      this._renderHub();
+    });
+    els.loginCancel.addEventListener('click', () => els.loginDialog.close());
+    els.loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      els.loginError.hidden = true;
+      els.loginSubmit.disabled = true;
+      try {
+        const resp = await fetch(`${apiPrefix()}/api/web/login`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: els.loginEmail.value.trim(),
+            password: els.loginPassword.value,
+          }),
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok || body.error) {
+          els.loginError.textContent = body.error || `登录失败 (${resp.status})`;
+          els.loginError.hidden = false;
+          return;
+        }
+        els.loginDialog.close();
+        await this._loadHubSession();
+      } catch (_) {
+        els.loginError.textContent = '网络异常，请重试';
+        els.loginError.hidden = false;
+      } finally {
+        els.loginSubmit.disabled = false;
+      }
+    });
+    els.hubRefreshBtn.addEventListener('click', () => this._loadHubDevices(false));
+    els.hubSearch.addEventListener('input', () => this._renderHub());
 
     els.shortcutBar.addEventListener('click', (e) => {
       const btn = e.target.closest('button');
@@ -1080,6 +1163,176 @@ class WebRemoteController {
     if (this.renderer) {
       this.renderer.destroy();
       this.renderer = null;
+    }
+  }
+
+  async _loadHubSession() {
+    try {
+      const resp = await fetch(`${apiPrefix()}/api/currentUser`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (!resp.ok) {
+        this.user = null;
+        this.devices = [];
+        this._renderHub();
+        return;
+      }
+      this.user = await resp.json();
+      await this._loadHubDevices(false);
+    } catch (_) {
+      this.user = null;
+      this._renderHub();
+    }
+  }
+
+  async _loadHubDevices(silent = false) {
+    if (!silent) els.hubRefreshBtn.disabled = true;
+    try {
+      const resp = await fetch(`${apiPrefix()}/api/peers`, { credentials: 'same-origin' });
+      if (resp.status === 401) {
+        this.user = null;
+        this.devices = [];
+        this._renderHub();
+        return;
+      }
+      if (!resp.ok) return;
+      const body = await resp.json();
+      this.devices = Array.isArray(body.data) ? body.data : [];
+      this._renderHub();
+    } catch (_) {
+    } finally {
+      if (!silent) els.hubRefreshBtn.disabled = false;
+    }
+  }
+
+  _formatId(id) {
+    const clean = String(id || '').replace(/\s+/g, '');
+    return clean.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  }
+
+  _formatRelativeTime(iso) {
+    if (!iso) return '未知';
+    const ts = Date.parse(iso);
+    if (Number.isNaN(ts)) return '未知';
+    const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diff < 90) return '刚刚';
+    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+    return `${Math.floor(diff / 86400)} 天前`;
+  }
+
+  _renderHub() {
+    const loggedIn = Boolean(this.user);
+    els.hubAuthBtn.textContent = loggedIn ? `${(this.user.email || '账号').split('@')[0]} · 退出` : '登录';
+    els.hubLoginCta.hidden = loggedIn;
+    els.deviceGrid.hidden = !loggedIn;
+    els.hubSearch.hidden = !loggedIn;
+    els.hubRefreshBtn.hidden = !loggedIn;
+    els.onlinePill.hidden = !loggedIn;
+
+    if (!loggedIn) {
+      els.devicesSubtitle.textContent = '登录后自动显示账号下设备并实时更新在线状态，点一下即在本页控制。';
+      return;
+    }
+
+    const q = (els.hubSearch.value || '').trim().toLowerCase();
+    const controllable = this.devices.filter((d) => !d.controller_only && d.id);
+    const onlineCount = controllable.filter((d) => d.online === true || d.status === 1).length;
+    els.onlinePill.textContent = `${onlineCount} 台在线 / 共 ${controllable.length} 台`;
+    els.devicesSubtitle.textContent = '在线状态每 20 秒自动刷新；点击「立即控制」直接在当前页面连接。';
+
+    const list = q
+      ? this.devices.filter((d) => {
+          const info = d.info || {};
+          return [d.id, info.device_name, info.os].some((v) => String(v || '').toLowerCase().includes(q));
+        })
+      : this.devices;
+
+    els.deviceGrid.replaceChildren();
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-card';
+      empty.textContent = q ? '没有匹配的设备。' : '暂无已绑定设备，在 Windows 或 Android 客户端登录同一账号即可出现在这里。';
+      els.deviceGrid.append(empty);
+      return;
+    }
+
+    for (const d of list) {
+      const info = d.info || {};
+      const os = String(info.os || '').toLowerCase();
+      const isOnline = d.online === true || d.status === 1;
+      const canCtrl = Boolean(d.id) && !d.controller_only && d.can_connect !== false;
+
+      const card = document.createElement('article');
+      card.className = isOnline ? 'device-card is-online' : 'device-card';
+
+      const top = document.createElement('div');
+      top.className = 'card-top';
+
+      const idWrap = document.createElement('div');
+      idWrap.className = 'card-identity';
+
+      const osBadge = document.createElement('div');
+      osBadge.className = os.includes('android') ? 'os-badge android' : 'os-badge';
+      osBadge.textContent = os.includes('android') ? 'AND' : (os.includes('ios') ? 'iOS' : 'WIN');
+
+      const titleBox = document.createElement('div');
+      titleBox.style.minWidth = '0';
+      const title = document.createElement('h3');
+      title.className = 'card-title';
+      title.textContent = info.device_name || d.id || '未命名设备';
+      const idLine = document.createElement('p');
+      idLine.className = 'card-id';
+      idLine.textContent = d.controller_only ? '仅控制端' : (d.id ? this._formatId(d.id) : 'ID 未就绪');
+      titleBox.append(title, idLine);
+      idWrap.append(osBadge, titleBox);
+
+      const state = document.createElement('span');
+      state.className = isOnline ? 'state-badge online' : 'state-badge offline';
+      state.textContent = d.controller_only ? '控制端' : (isOnline ? '在线' : '离线');
+      top.append(idWrap, state);
+
+      const meta = document.createElement('div');
+      meta.className = 'card-meta';
+      const osText = document.createElement('span');
+      osText.textContent = info.os || '未知系统';
+      const seenText = document.createElement('span');
+      seenText.textContent = `最近心跳：${this._formatRelativeTime(d.last_login)}`;
+      meta.append(osText, seenText);
+
+      const actions = document.createElement('div');
+      actions.className = 'card-actions';
+
+      const ctrlBtn = document.createElement('button');
+      ctrlBtn.type = 'button';
+      ctrlBtn.className = isOnline ? 'btn btn-primary btn-connect' : 'btn btn-ghost btn-connect';
+      ctrlBtn.textContent = isOnline ? '立即控制' : '尝试连接';
+      ctrlBtn.disabled = !canCtrl;
+      ctrlBtn.addEventListener('click', () => {
+        els.peerId.value = d.id;
+        this.quality = Number(els.qualitySelect.value) || ImageQuality.Best;
+        this.fps = Number(els.fpsSelect.value) || 30;
+        this.startConnect(String(d.id).replace(/\s+/g, ''), '');
+      });
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'btn btn-ghost btn-sm';
+      copyBtn.textContent = '复制';
+      copyBtn.disabled = !canCtrl;
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(d.id);
+          setConnectStatus(`已复制设备 ID：${d.id}`);
+        } catch (_) {}
+      });
+
+      actions.append(ctrlBtn, copyBtn);
+      card.append(top, meta, actions);
+      els.deviceGrid.append(card);
     }
   }
 
