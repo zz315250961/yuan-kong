@@ -391,6 +391,25 @@ class UserModel {
     return true;
   }
 
+  Future<bool> renameMyDevice(String uuid, String newName,
+      {required AccountDeviceSession expectedSession}) async {
+    if (uuid.trim().isEmpty || expectedSession.token.isEmpty) return false;
+    final base = await _apiServer();
+    if (base.isEmpty) return false;
+    final url = Uri.parse(
+        '${base.replaceAll(RegExp(r'/+$'), '')}/api/peers/${Uri.encodeComponent(uuid)}/rename');
+    final resp = await http.post(
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ${expectedSession.token}',
+      },
+      body: jsonEncode({'name': newName.trim()}),
+    );
+    _throwIfError(resp);
+    return true;
+  }
+
   void _throwIfError(http.Response resp) {
     final Map<String, dynamic> body;
     try {

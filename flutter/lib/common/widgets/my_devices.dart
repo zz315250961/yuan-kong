@@ -255,6 +255,64 @@ class _MyDevicesDialogContentState extends State<MyDevicesDialogContent> {
     );
   }
 
+  Future<void> _renameDevice(Map<String, dynamic> device) async {
+    if (_readOnly) return;
+    final generation = _loadGeneration;
+    final account = _loadedSession;
+    if (account == null ||
+        !await _sameSession(account) ||
+        !mounted ||
+        generation != _loadGeneration ||
+        account.token.isEmpty) {
+      return;
+    }
+    final uuid = (device['uuid'] ?? '').toString();
+    final info = (device['info'] is Map<String, dynamic>)
+        ? (device['info'] as Map<String, dynamic>)
+        : <String, dynamic>{};
+    final currentName = (info['device_name'] ?? '').toString();
+    if (uuid.isEmpty) return;
+    final controller = TextEditingController(text: currentName);
+    gFFI.dialogManager.show((setState, close, context) {
+      return CustomAlertDialog(
+        title: const Text('重命名设备'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 64,
+          decoration: const InputDecoration(
+            hintText: '留空恢复设备原名',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        onCancel: close,
+        actions: [
+          dialogButton(translate('Cancel'), onPressed: close, isOutline: true),
+          dialogButton(translate('OK'), onPressed: () async {
+            final next = controller.text.trim();
+            close();
+            try {
+              final ok = await gFFI.userModel.renameMyDevice(
+                uuid,
+                next,
+                expectedSession: account,
+              );
+              if (ok && mounted && generation == _loadGeneration) {
+                showToast('已更新设备名称');
+                unawaited(_load());
+              }
+            } catch (e) {
+              debugPrint('my devices: rename failed: $e');
+              if (mounted && generation == _loadGeneration) {
+                showToast(translate('Failed'));
+              }
+            }
+          }),
+        ],
+      );
+    });
+  }
+
   Future<void> _connectDevice(String id) async {
     if (_readOnly) return;
     if (!mounted || id.trim().isEmpty || _openingConnection) return;
@@ -394,12 +452,27 @@ class _MyDevicesDialogContentState extends State<MyDevicesDialogContent> {
               final controllerOnly = d['controller_only'] == true ||
                   os.toLowerCase() == 'ios' ||
                   os.toLowerCase() == 'ipados';
+              final switchedAccount = d['switched_account'] == true;
+              final isOnline = !switchedAccount &&
+                  (d['online'] == true || d['status'] == 1);
               final canConnect =
                   id.isNotEmpty && !controllerOnly && d['can_connect'] != false;
               final removing = _removing.contains(uuid);
               final VoidCallback? onConnect = self || !canConnect || removing
                   ? null
                   : () => _connectDevice(id);
+              final statusColor = switchedAccount
+                  ? Colors.amber.shade700
+                  : isOnline
+                      ? Colors.green.shade600
+                      : Colors.grey;
+              final statusLabel = controllerOnly
+                  ? '仅控制端'
+                  : switchedAccount
+                      ? '已换账号'
+                      : isOnline
+                          ? '在线'
+                          : '离线';
               return Card(
                 margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
                 child: Padding(
@@ -411,11 +484,39 @@ class _MyDevicesDialogContentState extends State<MyDevicesDialogContent> {
                     details: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          name.isEmpty ? (id.isEmpty ? '未命名设备' : id) : name,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                name.isEmpty
+                                    ? (id.isEmpty ? '未命名设备' : id)
+                                    : name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: statusColor.withOpacity(0.14),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                    color: statusColor.withOpacity(0.4)),
+                              ),
+                              child: Text(
+                                statusLabel,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: statusColor,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -430,6 +531,14 @@ class _MyDevicesDialogContentState extends State<MyDevicesDialogContent> {
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
+                        if (switchedAccount)
+                          Text(
+                            '已登录其他账号或已退出，免密连接已失效',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 11, color: Colors.amber.shade700),
+                          ),
                         if (os.isNotEmpty)
                           Text(os,
                               maxLines: 1,
@@ -467,7 +576,9 @@ class _MyDevicesDialogContentState extends State<MyDevicesDialogContent> {
                             icon: const Icon(Icons.more_vert),
                             onSelected: (action) async {
                               if (_readOnly) return;
-                              if (action == 'copy') {
+                              if (action == 'rename') {
+                                _renameDevice(d);
+                              } else if (action == 'copy') {
                                 final account = _loadedSession;
                                 if (account == null ||
                                     !await _sameSession(account) ||
@@ -480,6 +591,10 @@ class _MyDevicesDialogContentState extends State<MyDevicesDialogContent> {
                               }
                             },
                             itemBuilder: (context) => [
+                              PopupMenuItem(
+                                  value: 'rename',
+                                  enabled: uuid.isNotEmpty,
+                                  child: const Text('重命名')),
                               PopupMenuItem(
                                   value: 'copy',
                                   enabled: canConnect,
