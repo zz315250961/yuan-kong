@@ -5,7 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../common.dart';
 
 /// Shared URL for the LinkRemote Web Controller (iPhone / HarmonyOS / Android / Desktop browsers).
-const String kWebControlUrl = 'https://zperme.top/remote/control';
+const String kWebControlUrl = 'https://remote.zperme.top/';
 
 /// Compact hint card informing users they can also control PCs from a mobile/desktop browser.
 class WebControlHintCard extends StatelessWidget {
