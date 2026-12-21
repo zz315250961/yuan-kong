@@ -16,6 +16,7 @@ import {
   decodeIdPk,
   decodeMessage,
   decodeRendezvousMessage,
+  PreferCodec,
   encodeClipboardText,
   encodeKeyEvent,
   encodeLoginRequest,
@@ -178,6 +179,9 @@ class WebRemoteController {
     this.triedSameAccount = false;
     this.loggedIn = false;
     this.keepaliveTimer = null;
+    this.codecFallbackTimer = null;
+    this.codecFallbackStage = 0;
+    this.lastDiagnostic = '';
     this.lastDelayMs = 0;
     this.stats = { fps: 0, width: 0, height: 0, codec: '' };
 
@@ -899,6 +903,15 @@ class WebRemoteController {
       },
       onStats: (s) => {
         this.stats = s;
+        this.lastDiagnostic = '';
+        if (this.codecFallbackTimer) {
+          clearInterval(this.codecFallbackTimer);
+          this.codecFallbackTimer = null;
+        }
+        this._updateStatBadge();
+      },
+      onDiagnostic: (text) => {
+        this.lastDiagnostic = text;
         this._updateStatBadge();
       },
       onRequestKeyframe: () => {
@@ -1031,6 +1044,41 @@ class WebRemoteController {
       this._applyFitTransform();
       this._startKeepalive();
       this.sendProto(encodeMiscRefreshVideo());
+      this.codecFallbackStage = 0;
+      clearInterval(this.codecFallbackTimer);
+      this.codecFallbackTimer = setInterval(() => {
+        if (!this.loggedIn || !this.renderer || this.renderer.frameCount > 0) {
+          clearInterval(this.codecFallbackTimer);
+          this.codecFallbackTimer = null;
+          return;
+        }
+        this.sendProto(encodeMiscRefreshVideo());
+        if (this.codecFallbackStage === 0 && this.codecSupport.vp9) {
+          this.codecFallbackStage = 1;
+          this.lastDiagnostic = '切换 VP9 解码…';
+          this._updateStatBadge();
+          const opt = encodeOptionMessage({
+            imageQuality: this.quality,
+            showRemoteCursor: BoolOption.Yes,
+            disableAudio: BoolOption.Yes,
+            customFps: this.fps,
+            supportedDecoding: { h264: false, vp9: true, vp8: Boolean(this.codecSupport.vp8), prefer: PreferCodec.VP9 },
+          });
+          this.sendProto(encodeMiscOption(opt));
+        } else if (this.codecFallbackStage === 1 && this.codecSupport.vp8) {
+          this.codecFallbackStage = 2;
+          this.lastDiagnostic = '切换 VP8 解码…';
+          this._updateStatBadge();
+          const opt = encodeOptionMessage({
+            imageQuality: this.quality,
+            showRemoteCursor: BoolOption.Yes,
+            disableAudio: BoolOption.Yes,
+            customFps: this.fps,
+            supportedDecoding: { h264: false, vp9: false, vp8: true, prefer: PreferCodec.VP8 },
+          });
+          this.sendProto(encodeMiscOption(opt));
+        }
+      }, 3000);
       toast('已连接 · 端到端加密');
       return;
     }
@@ -1153,14 +1201,17 @@ class WebRemoteController {
     if (this.stats.codec) parts.push(this.stats.codec);
     if (this.stats.width && this.stats.height) parts.push(`${this.stats.width}×${this.stats.height}`);
     if (this.stats.fps) parts.push(`${this.stats.fps}fps`);
+    if (!this.stats.fps && this.lastDiagnostic) parts.push(this.lastDiagnostic);
     if (this.lastDelayMs > 0) parts.push(`${this.lastDelayMs}ms`);
-    els.tbStat.textContent = parts.length ? parts.join(' · ') : '已连接';
+    els.tbStat.textContent = parts.length ? parts.join(' · ') : '等待画面…';
   }
 
   cleanupSession() {
     clearTimeout(this.reconnectTimer);
     clearInterval(this.keepaliveTimer);
+    clearInterval(this.codecFallbackTimer);
     this.keepaliveTimer = null;
+    this.codecFallbackTimer = null;
     if (this.relayWs) {
       const old = this.relayWs;
       this.relayWs = null;
