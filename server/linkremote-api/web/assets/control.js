@@ -94,6 +94,27 @@ const els = {
   profileLogout: $('#profile-logout'),
   profileCancel: $('#profile-cancel'),
   profileSave: $('#profile-save'),
+  changePwdForm: $('#change-pwd-form'),
+  oldPwd: $('#old-pwd'),
+  newPwd: $('#new-pwd'),
+  newPwdConfirm: $('#new-pwd-confirm'),
+  pwdMsg: $('#pwd-msg'),
+  pwdSave: $('#pwd-save'),
+  sessionsList: $('#sessions-list'),
+  sessionsMsg: $('#sessions-msg'),
+  sessionsRefresh: $('#sessions-refresh'),
+  regForm: $('#register-form'),
+  regEmail: $('#reg-email'),
+  regCode: $('#reg-code'),
+  regPwd: $('#reg-password'),
+  regError: $('#reg-error'),
+  regSubmit: $('#reg-submit'),
+  resetForm: $('#reset-form'),
+  resetEmail: $('#reset-email'),
+  resetCode: $('#reset-code'),
+  resetPwd: $('#reset-password'),
+  resetError: $('#reset-error'),
+  resetSubmit: $('#reset-submit'),
   imeInput: $('#ime-input'),
   passwordDialog: $('#password-dialog'),
   passwordForm: $('#password-form'),
@@ -206,7 +227,6 @@ class WebRemoteController {
     // Input & viewport state
     this.user = null;
     this.pendingAvatar = null;
-    this.selfDeviceId = (localStorage.getItem('lr_self_id') || '').replace(/\s+/g, '');
     this.devices = [];
     this.hubPollTimer = null;
     this.mode = 'touch'; // 'touch' | 'trackpad'
@@ -274,6 +294,11 @@ class WebRemoteController {
       const id = els.peerId.value.replace(/\s+/g, '').trim();
       if (!id) {
         setConnectStatus('请输入目标设备 ID', true);
+        return;
+      }
+      const selfDev = this.devices.find((d) => d.is_self === true && String(d.id || '').replace(/\s+/g, '') === id);
+      if (selfDev) {
+        setConnectStatus('不能连接本机，以免出现无限嵌套画面', true);
         return;
       }
       this.quality = Number(els.qualitySelect.value) || ImageQuality.Best;
@@ -466,6 +491,131 @@ class WebRemoteController {
       this.devices = [];
       this._renderHub();
     });
+
+    // Dialog close helpers
+    document.querySelectorAll('[data-close-dialog]').forEach((btn) => {
+      btn.addEventListener('click', () => document.getElementById(btn.dataset.closeDialog)?.close());
+    });
+
+    // Auth modal tabs (login / register / reset)
+    document.querySelectorAll('[data-auth-tab]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.authTab;
+        document.querySelectorAll('[data-auth-tab]').forEach((t) => t.classList.toggle('active', t === tab));
+        document.querySelectorAll('[data-auth-pane]').forEach((p) => { p.hidden = p.dataset.authPane !== target; });
+      });
+    });
+
+    // Profile modal tabs (info / security / sessions)
+    document.querySelectorAll('[data-profile-tab]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.profileTab;
+        document.querySelectorAll('[data-profile-tab]').forEach((t) => t.classList.toggle('active', t === tab));
+        document.querySelectorAll('[data-profile-pane]').forEach((p) => { p.hidden = p.dataset.profilePane !== target; });
+        if (target === 'sessions') this._loadSessions();
+      });
+    });
+
+    // Send verification code (register / reset)
+    document.querySelectorAll('[data-send-code]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const purpose = btn.dataset.sendCode;
+        const email = (purpose === 'register' ? els.regEmail.value : els.resetEmail.value).trim();
+        const errEl = purpose === 'register' ? els.regError : els.resetError;
+        errEl.hidden = true;
+        if (!email) { errEl.textContent = '请先输入邮箱'; errEl.hidden = false; return; }
+        btn.disabled = true;
+        try {
+          const resp = await fetch(`${apiPrefix()}/api/send-code`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, purpose }),
+          });
+          const body = await resp.json().catch(() => ({}));
+          if (!resp.ok || body.error) { errEl.textContent = body.error || '发送失败'; errEl.hidden = false; btn.disabled = false; return; }
+          let left = 60;
+          btn.textContent = `${left}s`;
+          const timer = setInterval(() => {
+            left -= 1;
+            if (left <= 0) { clearInterval(timer); btn.textContent = '发验证码'; btn.disabled = false; }
+            else { btn.textContent = `${left}s`; }
+          }, 1000);
+        } catch (_) {
+          errEl.textContent = '网络异常'; errEl.hidden = false; btn.disabled = false;
+        }
+      });
+    });
+
+    els.regForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      els.regError.hidden = true;
+      els.regSubmit.disabled = true;
+      try {
+        const resp = await fetch(`${apiPrefix()}/api/web/register`, {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: els.regEmail.value.trim(), code: els.regCode.value.trim(), password: els.regPwd.value }),
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok || body.error) { els.regError.textContent = body.error || '注册失败'; els.regError.hidden = false; return; }
+        els.loginDialog.close();
+        await this._loadHubSession();
+      } catch (_) {
+        els.regError.textContent = '网络异常'; els.regError.hidden = false;
+      } finally { els.regSubmit.disabled = false; }
+    });
+
+    els.resetForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      els.resetError.hidden = true;
+      els.resetSubmit.disabled = true;
+      try {
+        const resp = await fetch(`${apiPrefix()}/api/reset-password`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: els.resetEmail.value.trim(), code: els.resetCode.value.trim(), password: els.resetPwd.value }),
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok || body.error) { els.resetError.textContent = body.error || '重置失败'; els.resetError.hidden = false; return; }
+        document.querySelector('[data-auth-tab="login"]')?.click();
+        els.loginEmail.value = els.resetEmail.value.trim();
+        els.loginError.textContent = '密码已重置，请使用新密码登录';
+        els.loginError.hidden = false;
+      } catch (_) {
+        els.resetError.textContent = '网络异常'; els.resetError.hidden = false;
+      } finally { els.resetSubmit.disabled = false; }
+    });
+
+    els.changePwdForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      els.pwdMsg.hidden = true;
+      els.pwdMsg.classList.remove('error');
+      if (els.newPwd.value !== els.newPwdConfirm.value) {
+        els.pwdMsg.textContent = '两次输入的新密码不一致';
+        els.pwdMsg.classList.add('error');
+        els.pwdMsg.hidden = false;
+        return;
+      }
+      els.pwdSave.disabled = true;
+      try {
+        const resp = await fetch(`${apiPrefix()}/api/change-password`, {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ old_password: els.oldPwd.value, new_password: els.newPwd.value }),
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok || body.error) {
+          els.pwdMsg.textContent = body.error || '修改失败';
+          els.pwdMsg.classList.add('error');
+        } else {
+          els.changePwdForm.reset();
+          els.pwdMsg.textContent = body.message || '密码已修改';
+        }
+        els.pwdMsg.hidden = false;
+      } catch (_) {
+        els.pwdMsg.textContent = '网络异常';
+        els.pwdMsg.classList.add('error');
+        els.pwdMsg.hidden = false;
+      } finally { els.pwdSave.disabled = false; }
+    });
+
+    els.sessionsRefresh.addEventListener('click', () => this._loadSessions());
     els.loginCancel.addEventListener('click', () => els.loginDialog.close());
     els.loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1344,6 +1494,60 @@ class WebRemoteController {
     }
   }
 
+  async _loadSessions() {
+    els.sessionsMsg.hidden = true;
+    els.sessionsList.textContent = '加载中…';
+    try {
+      const resp = await fetch(`${apiPrefix()}/api/sessions`, { credentials: 'same-origin' });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok || !Array.isArray(body.sessions)) {
+        els.sessionsList.textContent = '';
+        els.sessionsMsg.textContent = body.error || '加载会话失败';
+        els.sessionsMsg.hidden = false;
+        return;
+      }
+      els.sessionsList.replaceChildren();
+      for (const s of body.sessions) {
+        const row = document.createElement('div');
+        row.className = 'session-item';
+        const info = document.createElement('div');
+        const name = document.createElement('strong');
+        name.textContent = `${s.device_name || '浏览器/客户端'} · ${s.platform || '未知'}`;
+        const meta = document.createElement('small');
+        meta.textContent = s.is_current ? '当前会话' : `最近使用：${this._formatRelativeTime(s.last_seen_at)}`;
+        info.append(name, meta);
+        row.append(info);
+        if (!s.is_current) {
+          const kick = document.createElement('button');
+          kick.type = 'button';
+          kick.className = 'btn btn-danger-ghost btn-sm';
+          kick.textContent = '退出';
+          kick.addEventListener('click', async () => {
+            const pwd = window.prompt('请输入当前账号密码以确认退出该会话：');
+            if (!pwd) return;
+            const r = await fetch(`${apiPrefix()}/api/sessions/${encodeURIComponent(s.id)}/revoke`, {
+              method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ password: pwd }),
+            });
+            const rb = await r.json().catch(() => ({}));
+            if (!r.ok || rb.error) {
+              els.sessionsMsg.textContent = rb.error || '操作失败';
+              els.sessionsMsg.hidden = false;
+            } else {
+              this._loadSessions();
+            }
+          });
+          row.append(kick);
+        }
+        els.sessionsList.append(row);
+      }
+    } catch (_) {
+      els.sessionsList.textContent = '';
+      els.sessionsMsg.textContent = '网络异常';
+      els.sessionsMsg.hidden = false;
+    }
+  }
+
   _formatId(id) {
     const clean = String(id || '').replace(/\s+/g, '');
     return clean.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
@@ -1451,7 +1655,7 @@ class WebRemoteController {
       title.textContent = info.device_name || d.id || '未命名设备';
       titleRow.append(title);
       const cleanId = String(d.id || '').replace(/\s+/g, '');
-      const isSelf = Boolean(cleanId && this.selfDeviceId && cleanId === this.selfDeviceId);
+      const isSelf = d.is_self === true;
       if (isSelf) {
         const selfPill = document.createElement('span');
         selfPill.className = 'self-pill';
@@ -1488,13 +1692,11 @@ class WebRemoteController {
 
       const ctrlBtn = document.createElement('button');
       ctrlBtn.type = 'button';
-      ctrlBtn.className = isOnline ? 'btn btn-primary btn-connect' : 'btn btn-ghost btn-connect';
-      ctrlBtn.textContent = isOnline ? '立即控制' : (isSwitched ? '输密连接' : '尝试连接');
-      ctrlBtn.disabled = !canCtrl;
+      ctrlBtn.className = isSelf ? 'btn btn-ghost btn-connect' : (isOnline ? 'btn btn-primary btn-connect' : 'btn btn-ghost btn-connect');
+      ctrlBtn.textContent = isSelf ? '当前本机' : (isOnline ? '立即控制' : (isSwitched ? '输密连接' : '尝试连接'));
+      ctrlBtn.disabled = !canCtrl || isSelf;
       ctrlBtn.addEventListener('click', () => {
-        if (isSelf && !window.confirm('当前标记为「本机」，连接本机可能出现无限嵌套画面。是否仍要继续？')) {
-          return;
-        }
+        if (isSelf) return;
         els.peerId.value = d.id;
         this.quality = Number(els.qualitySelect.value) || ImageQuality.Best;
         this.fps = Number(els.fpsSelect.value) || 30;
@@ -1534,19 +1736,13 @@ class WebRemoteController {
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.className = 'util-btn';
-      copyBtn.textContent = isSelf ? '取消本机' : '设为本机';
-      copyBtn.disabled = !canCtrl;
-      copyBtn.addEventListener('click', () => {
-        if (isSelf) {
-          this.selfDeviceId = '';
-          localStorage.removeItem('lr_self_id');
-          setConnectStatus('已取消本机标记');
-        } else {
-          this.selfDeviceId = cleanId;
-          localStorage.setItem('lr_self_id', cleanId);
-          setConnectStatus(`已将 ${info.device_name || d.id} 标记为本机`);
-        }
-        this._renderHub();
+      copyBtn.textContent = '复制 ID';
+      copyBtn.disabled = !d.id || d.controller_only;
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(d.id);
+          setConnectStatus(`已复制设备 ID：${d.id}`);
+        } catch (_) {}
       });
 
       const delBtn = document.createElement('button');

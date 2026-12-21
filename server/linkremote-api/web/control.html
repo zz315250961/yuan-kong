@@ -12,9 +12,9 @@
   <link rel="manifest" href="/remote/manifest.webmanifest">
   <link rel="icon" href="/remote/assets/app-icon.png">
   <link rel="apple-touch-icon" href="/remote/assets/app-icon.png">
-  <link rel="stylesheet" href="/remote/assets/control.css?v=20261221h">
+  <link rel="stylesheet" href="/remote/assets/control.css?v=20261221i">
   <script src="/remote/assets/tweetnacl.min.js"></script>
-  <script type="module" src="/remote/assets/control.js?v=20261221h"></script>
+  <script type="module" src="/remote/assets/control.js?v=20261221i"></script>
 </head>
 <body>
   <!-- Single-page unified Hub: Device list + Quick connect + Account -->
@@ -134,11 +134,16 @@
     <textarea id="ime-input" class="ime-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="远程键盘输入"></textarea>
   </section>
 
-  <!-- Inline Login Dialog (stay on the same page!) -->
+  <!-- Inline Login / Register / Reset Dialog -->
   <dialog id="login-dialog" class="ctrl-dialog">
-    <form id="login-form">
-      <h2>登录 LinkRemote 账号</h2>
-      <p class="dialog-note">登录后即可查看设备实时在线状态并免密一键远控。</p>
+    <div class="dialog-tabs" role="tablist">
+      <button class="tab-btn active" type="button" data-auth-tab="login">登录</button>
+      <button class="tab-btn" type="button" data-auth-tab="register">注册</button>
+      <button class="tab-btn" type="button" data-auth-tab="reset">忘记密码</button>
+    </div>
+
+    <form id="login-form" data-auth-pane="login">
+      <p class="dialog-note">登录后查看设备实时在线状态并免密一键远控。</p>
       <div class="field">
         <label for="login-email">邮箱</label>
         <input id="login-email" type="email" autocomplete="username" placeholder="name@example.com" required>
@@ -153,12 +158,65 @@
         <button id="login-submit" class="btn btn-primary btn-auto" type="submit">登录</button>
       </div>
     </form>
+
+    <form id="register-form" data-auth-pane="register" hidden>
+      <p class="dialog-note">使用邮箱验证码注册新账号。</p>
+      <div class="field">
+        <label for="reg-email">邮箱</label>
+        <input id="reg-email" type="email" autocomplete="email" placeholder="name@example.com" required>
+      </div>
+      <div class="code-row">
+        <div class="field">
+          <label for="reg-code">验证码</label>
+          <input id="reg-code" inputmode="numeric" maxlength="6" placeholder="6 位数字" required>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="button" data-send-code="register">发验证码</button>
+      </div>
+      <div class="field">
+        <label for="reg-password">设置密码（4–64 位）</label>
+        <input id="reg-password" type="password" minlength="4" maxlength="64" autocomplete="new-password" required>
+      </div>
+      <div id="reg-error" class="status-banner error" hidden></div>
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-close-dialog="login-dialog">取消</button>
+        <button id="reg-submit" class="btn btn-primary btn-auto" type="submit">注册并登录</button>
+      </div>
+    </form>
+
+    <form id="reset-form" data-auth-pane="reset" hidden>
+      <p class="dialog-note">通过邮箱验证码重置密码，其他设备需重新登录。</p>
+      <div class="field">
+        <label for="reset-email">邮箱</label>
+        <input id="reset-email" type="email" autocomplete="email" placeholder="name@example.com" required>
+      </div>
+      <div class="code-row">
+        <div class="field">
+          <label for="reset-code">验证码</label>
+          <input id="reset-code" inputmode="numeric" maxlength="6" placeholder="6 位数字" required>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="button" data-send-code="reset">发验证码</button>
+      </div>
+      <div class="field">
+        <label for="reset-password">新密码（4–64 位）</label>
+        <input id="reset-password" type="password" minlength="4" maxlength="64" autocomplete="new-password" required>
+      </div>
+      <div id="reset-error" class="status-banner error" hidden></div>
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-close-dialog="login-dialog">取消</button>
+        <button id="reset-submit" class="btn btn-primary btn-auto" type="submit">重置密码</button>
+      </div>
+    </form>
   </dialog>
 
-  <!-- Inline Profile Dialog -->
+  <!-- Inline Account Center Dialog -->
   <dialog id="profile-dialog" class="ctrl-dialog">
-    <form id="profile-form">
-      <h2>账号资料</h2>
+    <div class="dialog-tabs" role="tablist">
+      <button class="tab-btn active" type="button" data-profile-tab="info">个人资料</button>
+      <button class="tab-btn" type="button" data-profile-tab="security">修改密码</button>
+      <button class="tab-btn" type="button" data-profile-tab="sessions">登录会话</button>
+    </div>
+
+    <form id="profile-form" data-profile-pane="info">
       <p id="profile-email" class="dialog-note">—</p>
       <div class="profile-avatar-row">
         <div id="profile-avatar-preview" class="avatar-lg">U</div>
@@ -181,6 +239,37 @@
         </div>
       </div>
     </form>
+
+    <form id="change-pwd-form" data-profile-pane="security" hidden>
+      <p class="dialog-note">修改密码后，其他已登录设备将自动退出登录。</p>
+      <div class="field">
+        <label for="old-pwd">当前密码</label>
+        <input id="old-pwd" type="password" autocomplete="current-password" required>
+      </div>
+      <div class="field">
+        <label for="new-pwd">新密码（4–64 位）</label>
+        <input id="new-pwd" type="password" minlength="4" maxlength="64" autocomplete="new-password" required>
+      </div>
+      <div class="field">
+        <label for="new-pwd-confirm">确认新密码</label>
+        <input id="new-pwd-confirm" type="password" minlength="4" maxlength="64" autocomplete="new-password" required>
+      </div>
+      <div id="pwd-msg" class="status-banner" hidden></div>
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-close-dialog="profile-dialog">关闭</button>
+        <button id="pwd-save" class="btn btn-primary btn-auto" type="submit">确认修改</button>
+      </div>
+    </form>
+
+    <div id="sessions-pane" data-profile-pane="sessions" hidden>
+      <p class="dialog-note">查看当前账号所有活跃登录会话，可单独踢出非当前会话。</p>
+      <div id="sessions-list" class="sessions-list"></div>
+      <div id="sessions-msg" class="status-banner error" hidden></div>
+      <div class="dialog-actions">
+        <button id="sessions-refresh" class="btn btn-ghost btn-sm" type="button">刷新</button>
+        <button class="btn" type="button" data-close-dialog="profile-dialog">关闭</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="password-dialog" class="ctrl-dialog">

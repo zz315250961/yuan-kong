@@ -97,16 +97,6 @@ STATIC_FILES = {
         "text/css; charset=utf-8",
         "public, max-age=3600",
     ),
-    "/assets/app.css": (
-        "assets/app.css",
-        "text/css; charset=utf-8",
-        "public, max-age=3600",
-    ),
-    "/assets/app.js": (
-        "assets/app.js",
-        "text/javascript; charset=utf-8",
-        "public, max-age=3600",
-    ),
     "/assets/control.css": (
         "assets/control.css",
         "text/css; charset=utf-8",
@@ -249,6 +239,8 @@ def init_db():
         }
         if "alias" not in device_cols:
             conn.execute("ALTER TABLE devices ADD COLUMN alias TEXT NOT NULL DEFAULT ''")
+        if "last_ip" not in device_cols:
+            conn.execute("ALTER TABLE devices ADD COLUMN last_ip TEXT NOT NULL DEFAULT ''")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tokens_user ON tokens(user_id)"
         )
@@ -660,6 +652,12 @@ class Handler(BaseHTTPRequestHandler):
         return row
 
     def _client_key(self) -> str:
+        xri = (self.headers.get("X-Real-IP") or "").strip()
+        if xri:
+            return xri
+        xff = (self.headers.get("X-Forwarded-For") or "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
         return self.client_address[0]
 
     def _requires_origin_check(self, path: str, method: str) -> bool:
@@ -935,6 +933,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "设备登记信息无效，请重新登录后重试")
         with db_connect() as conn:
             upsert_device(conn, row["id"], device_id, uuid, info)
+            conn.execute(
+                "UPDATE devices SET last_ip = ? WHERE user_id = ? AND uuid = ?",
+                (self._client_key(), row["id"], uuid),
+            )
             account_sessions.refresh_session_metadata(
                 conn, row["id"], self._session_token(), body, now_iso())
         self._send_json({"ok": True})
@@ -1031,17 +1033,23 @@ class Handler(BaseHTTPRequestHandler):
                 cid = lr["clean_id"]
                 if cid not in latest_owner:
                     latest_owner[cid] = (lr["user_id"], lr["last_login"] or "")
-        data = []
+        client_ip = self._client_key()
+        raw_items = []
         now_utc = datetime.datetime.now(datetime.timezone.utc)
         for r in rows:
             device_id = r["id"].strip()
             if device_id in ("0", "NA", "null", "unknown"):
                 device_id = ""
             alias = ""
+            last_ip = ""
             try:
                 alias = (r["alias"] or "").strip()
             except (KeyError, IndexError):
                 alias = ""
+            try:
+                last_ip = (r["last_ip"] or "").strip()
+            except (KeyError, IndexError):
+                last_ip = ""
             info = {
                 "os": r["os"],
                 "device_name": alias or r["device_name"],
@@ -1071,7 +1079,7 @@ class Handler(BaseHTTPRequestHandler):
                     online = (now_utc - dt.astimezone(datetime.timezone.utc)).total_seconds() <= 180
                 except (ValueError, TypeError):
                     online = False
-            data.append(
+            raw_items.append(
                 {
                     "id": device_id,
                     "uuid": r["uuid"],
@@ -1080,6 +1088,7 @@ class Handler(BaseHTTPRequestHandler):
                     "status": 1 if online else 0,
                     "online": online,
                     "switched_account": switched_account,
+                    "is_self": False,
                     "can_connect": bool(device_id) and not controller_only,
                     "controller_only": controller_only,
                     "last_login": last_login,
@@ -1087,8 +1096,17 @@ class Handler(BaseHTTPRequestHandler):
                     "user_name": user["email"],
                     "device_group_name": None,
                     "note": alias,
+                    "_ip": last_ip,
                 }
             )
+        # Auto-detect "本机" safely: only when exactly one online device shares this request's IP.
+        ip_matches = [item for item in raw_items if item["online"] and item["_ip"] and item["_ip"] == client_ip]
+        if len(ip_matches) == 1:
+            ip_matches[0]["is_self"] = True
+            ip_matches[0]["can_connect"] = False
+        for item in raw_items:
+            item.pop("_ip", None)
+        data = raw_items
         online_first = sorted([d for d in data if d["online"]], key=lambda d: d["last_login"] or "", reverse=True)
         offline_rest = sorted([d for d in data if not d["online"]], key=lambda d: d["last_login"] or "", reverse=True)
         data = online_first + offline_rest
@@ -1183,6 +1201,38 @@ class Handler(BaseHTTPRequestHandler):
                     and hmac.compare_digest(row["salt"], salt)
                 )
         self._send_json({"verified": bool(matched)})
+
+    def handle_change_password(self):
+        """已登录账号通过原密码直接修改密码。"""
+        user = self._auth_user()
+        if user is None:
+            return self._error(401, "登录已失效，请重新登录")
+        if rate_limited(f"change_pwd:{user['id']}", limit=10):
+            return self._error(429, "操作过于频繁，请稍后再试")
+        body = self._read_body()
+        old_password = body_text(body, "old_password")
+        new_password = body_text(body, "new_password")
+        if not old_password:
+            return self._error(400, "请输入当前密码")
+        if not verify_password(old_password, user["salt"], user["password_hash"]):
+            return self._error(400, "当前密码不正确")
+        if len(new_password) < 4:
+            return self._error(400, "新密码至少需要 4 位")
+        if len(new_password) > 64:
+            return self._error(400, "新密码过长，请控制在 64 位以内")
+        current_token = self._session_token()
+        with db_connect() as conn:
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (hash_password(new_password, user["salt"]), user["id"]),
+            )
+            # Revoke other sessions while keeping current browser logged in.
+            conn.execute(
+                "DELETE FROM tokens WHERE user_id = ? AND token != ?",
+                (user["id"], current_token),
+            )
+            conn.commit()
+        self._send_json({"ok": True, "message": "密码已修改，其他设备需重新登录"})
 
     def handle_update_profile(self):
         """更新当前登录账号的昵称与头像。"""
@@ -1378,6 +1428,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_revoke_session(unquote(path[len("/api/sessions/"):-len("/revoke")]))
         if path == "/api/profile" and method == "POST":
             return self.handle_update_profile()
+        if path == "/api/change-password" and method == "POST":
+            return self.handle_change_password()
         if path.startswith("/api/peers/") and path.endswith("/rename") and method == "POST":
             return self.handle_rename_device(unquote(path[len("/api/peers/"):-len("/rename")]))
         if path.startswith("/api/peers/") and method == "DELETE":
