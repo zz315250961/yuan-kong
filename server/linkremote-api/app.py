@@ -54,6 +54,19 @@ WEB_DIR = os.path.join(BASE_DIR, "web")
 RELEASE_MANIFEST_PATH = os.environ.get(
     "LINKREMOTE_RELEASE_MANIFEST", os.path.join(BASE_DIR, "release.json")
 )
+CLIENT_CONFIG_PATH = os.environ.get(
+    "LINKREMOTE_CLIENT_CONFIG", os.path.join(BASE_DIR, "client_config.json")
+)
+DEFAULT_CLIENT_CONFIG = {
+    "web_control_url": "https://remote.zperme.top/",
+    "web_control_title": "支持手机 / 网页远控",
+    "web_control_subtitle": "iPhone、鸿蒙浏览器打开即可控制",
+    "auto_start_service": True,
+    "default_view_style": "adaptive",
+    "default_image_quality": "best",
+    "silent_update_enabled": True,
+    "notice": "",
+}
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("LINKREMOTE_PORT", "21114"))
 WEB_COOKIE_NAME = "linkremote_session"
@@ -1159,6 +1172,21 @@ class Handler(BaseHTTPRequestHandler):
             url = ""
         self._send_json({"url": url}, extra_headers={"Cache-Control": "no-store"})
 
+    def handle_client_config(self):
+        cfg = dict(DEFAULT_CLIENT_CONFIG)
+        try:
+            with open(CLIENT_CONFIG_PATH, "r", encoding="utf-8") as source:
+                loaded = json.load(source)
+            if isinstance(loaded, dict):
+                for key in DEFAULT_CLIENT_CONFIG:
+                    if key in loaded and type(loaded[key]) is type(DEFAULT_CLIENT_CONFIG[key]):
+                        cfg[key] = loaded[key]
+        except (OSError, ValueError):
+            pass
+        if not str(cfg.get("web_control_url", "")).startswith("https://"):
+            cfg["web_control_url"] = DEFAULT_CLIENT_CONFIG["web_control_url"]
+        self._send_json(cfg, extra_headers={"Cache-Control": "no-store"})
+
     def handle_static(self, path):
         entry = STATIC_FILES.get(path)
         if entry is None:
@@ -1201,6 +1229,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/version/latest" and method == "GET":
             platform = parse_qs(parsed.query).get("platform", [""])[0].lower()
             return self.handle_version(platform)
+        if path == "/api/client-config" and method == "GET":
+            return self.handle_client_config()
 
         if path == "/api/register" and method == "POST":
             return self.handle_register()

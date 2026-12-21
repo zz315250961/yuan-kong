@@ -276,6 +276,9 @@ impl<T: InvokeUiSession> Remote<T> {
 
                 let _keep_it = client::hc_connection(feedback, rendezvous_server, token).await;
                 let mut last_recv_time = Instant::now();
+                let mut last_keepalive_sent = Instant::now();
+                const CLIENT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+                const CLIENT_NO_DATA_TIMEOUT: Duration = Duration::from_secs(45);
 
                 loop {
                     tokio::select! {
@@ -321,7 +324,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handle_local_clipboard_msg(&mut peer, _msg).await;
                         }
                         _ = self.timer.tick() => {
-                            if last_recv_time.elapsed() >= SEC30 {
+                            if last_recv_time.elapsed() >= CLIENT_NO_DATA_TIMEOUT {
                                 self.handler.msgbox("error", "Connection Error", "Timeout", "");
                                 break;
                             }
@@ -336,6 +339,18 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            if self.handler.is_default()
+                                && last_keepalive_sent.elapsed() >= CLIENT_KEEPALIVE_INTERVAL
+                            {
+                                last_keepalive_sent = Instant::now();
+                                let mut ka = Message::new();
+                                ka.set_test_delay(TestDelay {
+                                    time: hbb_common::get_time(),
+                                    from_client: true,
+                                    ..Default::default()
+                                });
+                                allow_err!(peer.send(&ka).await);
+                            }
                             if self.handler.is_restarting_remote_device()
                                 && last_recv_time.elapsed() >= RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT
                             {
