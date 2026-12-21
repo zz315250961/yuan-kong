@@ -1184,6 +1184,44 @@ class Handler(BaseHTTPRequestHandler):
                 )
         self._send_json({"verified": bool(matched)})
 
+    def handle_update_profile(self):
+        """更新当前登录账号的昵称与头像。"""
+        user = self._auth_user()
+        if user is None:
+            return self._error(401, "登录已失效，请重新登录")
+        body = self._read_body()
+        display_name = body.get("display_name")
+        avatar = body.get("avatar")
+        new_name = user["display_name"]
+        new_avatar = user["avatar"]
+        if display_name is not None:
+            if not isinstance(display_name, str):
+                return self._error(400, "昵称格式无效")
+            new_name = display_name.strip()
+            if len(new_name) > 32:
+                return self._error(400, "昵称过长，请控制在 32 个字符以内")
+        if avatar is not None:
+            if not isinstance(avatar, str):
+                return self._error(400, "头像格式无效")
+            cleaned = avatar.strip()
+            if cleaned and not (
+                cleaned.startswith("data:image/png;base64,")
+                or cleaned.startswith("data:image/jpeg;base64,")
+                or cleaned.startswith("data:image/webp;base64,")
+            ):
+                return self._error(400, "仅支持 PNG / JPEG / WebP 头像")
+            if len(cleaned) > 180_000:
+                return self._error(400, "头像图片过大，请换一张小图")
+            new_avatar = cleaned
+        with db_connect() as conn:
+            conn.execute(
+                "UPDATE users SET display_name = ?, avatar = ? WHERE id = ?",
+                (new_name, new_avatar, user["id"]),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+        self._send_json({"ok": True, "user": user_to_payload(row)})
+
     def handle_rename_device(self, uuid):
         """重命名当前账号下的设备备注名。"""
         user = self._auth_user()
@@ -1338,6 +1376,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_sessions()
         if path.startswith("/api/sessions/") and path.endswith("/revoke") and method == "POST":
             return self.handle_revoke_session(unquote(path[len("/api/sessions/"):-len("/revoke")]))
+        if path == "/api/profile" and method == "POST":
+            return self.handle_update_profile()
         if path.startswith("/api/peers/") and path.endswith("/rename") and method == "POST":
             return self.handle_rename_device(unquote(path[len("/api/peers/"):-len("/rename")]))
         if path.startswith("/api/peers/") and method == "DELETE":

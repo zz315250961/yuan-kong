@@ -210,6 +210,69 @@ input:focus, select:focus, textarea:focus {
 }
 .btn:active, .icon-btn:active { transform: scale(0.98); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.account-pill:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+.avatar-sm, .avatar-lg {
+  border-radius: 50%;
+  object-fit: cover;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #3b82f6, #10b981);
+  color: #fff;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+.avatar-sm { width: 22px; height: 22px; font-size: 11px; }
+.avatar-lg { width: 52px; height: 52px; font-size: 20px; }
+.profile-avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.profile-actions {
+  justify-content: space-between;
+  align-items: center;
+}
+.profile-right-actions {
+  display: flex;
+  gap: 8px;
+}
+.self-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-left: 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+.card-title-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
 .btn-sm, .icon-btn { padding: 7px 12px; font-size: 12.5px; border-radius: 10px; }
 .btn-ghost, .icon-btn {
   background: rgba(255, 255, 255, 0.05);

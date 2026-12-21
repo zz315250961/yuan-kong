@@ -83,6 +83,17 @@ const els = {
   loginError: $('#login-error'),
   loginCancel: $('#login-cancel'),
   loginSubmit: $('#login-submit'),
+  profileDialog: $('#profile-dialog'),
+  profileForm: $('#profile-form'),
+  profileEmail: $('#profile-email'),
+  profileAvatarPreview: $('#profile-avatar-preview'),
+  profileAvatarFile: $('#profile-avatar-file'),
+  profileAvatarClear: $('#profile-avatar-clear'),
+  profileName: $('#profile-name'),
+  profileError: $('#profile-error'),
+  profileLogout: $('#profile-logout'),
+  profileCancel: $('#profile-cancel'),
+  profileSave: $('#profile-save'),
   imeInput: $('#ime-input'),
   passwordDialog: $('#password-dialog'),
   passwordForm: $('#password-form'),
@@ -194,6 +205,8 @@ class WebRemoteController {
 
     // Input & viewport state
     this.user = null;
+    this.pendingAvatar = null;
+    this.selfDeviceId = (localStorage.getItem('lr_self_id') || '').replace(/\s+/g, '');
     this.devices = [];
     this.hubPollTimer = null;
     this.mode = 'touch'; // 'touch' | 'trackpad'
@@ -374,15 +387,81 @@ class WebRemoteController {
       els.loginEmail.focus();
     };
     els.ctaLoginBtn.addEventListener('click', openLogin);
-    els.hubAuthBtn.addEventListener('click', async () => {
+    els.hubAuthBtn.addEventListener('click', () => {
       if (!this.user) {
         openLogin();
         return;
       }
-      if (!confirm(`确定退出账号 ${this.user.email || ''}？`)) return;
+      this.pendingAvatar = this.user.avatar || '';
+      els.profileEmail.textContent = this.user.email || '';
+      els.profileName.value = this.user.display_name || '';
+      els.profileError.hidden = true;
+      this._renderAvatarBox(els.profileAvatarPreview, this.pendingAvatar, this.user.display_name || this.user.email || 'U');
+      els.profileDialog.showModal();
+    });
+    els.profileCancel.addEventListener('click', () => els.profileDialog.close());
+    els.profileAvatarClear.addEventListener('click', () => {
+      this.pendingAvatar = '';
+      this._renderAvatarBox(els.profileAvatarPreview, '', els.profileName.value || this.user?.email || 'U');
+    });
+    els.profileAvatarFile.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const c = document.createElement('canvas');
+          c.width = 128;
+          c.height = 128;
+          const ctx = c.getContext('2d');
+          const side = Math.min(img.width, img.height);
+          const sx = (img.width - side) / 2;
+          const sy = (img.height - side) / 2;
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, 128, 128);
+          this.pendingAvatar = c.toDataURL('image/jpeg', 0.85);
+          this._renderAvatarBox(els.profileAvatarPreview, this.pendingAvatar, '');
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+    els.profileForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      els.profileError.hidden = true;
+      els.profileSave.disabled = true;
+      try {
+        const resp = await fetch(`${apiPrefix()}/api/profile`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            display_name: els.profileName.value.trim(),
+            avatar: this.pendingAvatar ?? '',
+          }),
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok || body.error) {
+          els.profileError.textContent = body.error || '保存失败';
+          els.profileError.hidden = false;
+          return;
+        }
+        this.user = body.user || this.user;
+        els.profileDialog.close();
+        this._renderHub();
+        setConnectStatus('账号资料已更新');
+      } catch (_) {
+        els.profileError.textContent = '网络异常，请重试';
+        els.profileError.hidden = false;
+      } finally {
+        els.profileSave.disabled = false;
+      }
+    });
+    els.profileLogout.addEventListener('click', async () => {
       try {
         await fetch(`${apiPrefix()}/api/web/logout`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       } catch (_) {}
+      els.profileDialog.close();
       this.user = null;
       this.devices = [];
       this._renderHub();
@@ -1281,9 +1360,35 @@ class WebRemoteController {
     return `${Math.floor(diff / 86400)} 天前`;
   }
 
+  _renderAvatarBox(el, avatar, fallbackText) {
+    el.replaceChildren();
+    if (avatar && avatar.startsWith('data:image/')) {
+      const img = document.createElement('img');
+      img.src = avatar;
+      img.alt = '';
+      img.style.width = '100%';
+      img.style.height = '100%';
+      img.style.borderRadius = '50%';
+      img.style.objectFit = 'cover';
+      el.append(img);
+    } else {
+      el.textContent = String(fallbackText || 'U').trim().slice(0, 1).toUpperCase();
+    }
+  }
+
   _renderHub() {
     const loggedIn = Boolean(this.user);
-    els.hubAuthBtn.textContent = loggedIn ? `${(this.user.email || '账号').split('@')[0]} · 退出` : '登录';
+    if (loggedIn) {
+      const label = this.user.display_name || (this.user.email || '账号').split('@')[0];
+      const av = document.createElement('span');
+      av.className = 'avatar-sm';
+      this._renderAvatarBox(av, this.user.avatar || '', label);
+      const tx = document.createElement('span');
+      tx.textContent = label;
+      els.hubAuthBtn.replaceChildren(av, tx);
+    } else {
+      els.hubAuthBtn.textContent = '登录';
+    }
     els.hubLoginCta.hidden = loggedIn;
     els.deviceGrid.hidden = !loggedIn;
     els.hubSearch.hidden = !loggedIn;
@@ -1339,13 +1444,24 @@ class WebRemoteController {
 
       const titleBox = document.createElement('div');
       titleBox.style.minWidth = '0';
+      const titleRow = document.createElement('div');
+      titleRow.className = 'card-title-row';
       const title = document.createElement('h3');
       title.className = 'card-title';
       title.textContent = info.device_name || d.id || '未命名设备';
+      titleRow.append(title);
+      const cleanId = String(d.id || '').replace(/\s+/g, '');
+      const isSelf = Boolean(cleanId && this.selfDeviceId && cleanId === this.selfDeviceId);
+      if (isSelf) {
+        const selfPill = document.createElement('span');
+        selfPill.className = 'self-pill';
+        selfPill.textContent = '本机';
+        titleRow.append(selfPill);
+      }
       const idLine = document.createElement('p');
       idLine.className = 'card-id';
       idLine.textContent = d.controller_only ? '仅控制端' : (d.id ? this._formatId(d.id) : 'ID 未就绪');
-      titleBox.append(title, idLine);
+      titleBox.append(titleRow, idLine);
       idWrap.append(osBadge, titleBox);
 
       const state = document.createElement('span');
@@ -1376,10 +1492,13 @@ class WebRemoteController {
       ctrlBtn.textContent = isOnline ? '立即控制' : (isSwitched ? '输密连接' : '尝试连接');
       ctrlBtn.disabled = !canCtrl;
       ctrlBtn.addEventListener('click', () => {
+        if (isSelf && !window.confirm('当前标记为「本机」，连接本机可能出现无限嵌套画面。是否仍要继续？')) {
+          return;
+        }
         els.peerId.value = d.id;
         this.quality = Number(els.qualitySelect.value) || ImageQuality.Best;
         this.fps = Number(els.fpsSelect.value) || 30;
-        this.startConnect(String(d.id).replace(/\s+/g, ''), '');
+        this.startConnect(cleanId, '');
       });
 
       const utilRow = document.createElement('div');
@@ -1415,13 +1534,19 @@ class WebRemoteController {
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.className = 'util-btn';
-      copyBtn.textContent = '复制 ID';
+      copyBtn.textContent = isSelf ? '取消本机' : '设为本机';
       copyBtn.disabled = !canCtrl;
-      copyBtn.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(d.id);
-          setConnectStatus(`已复制设备 ID：${d.id}`);
-        } catch (_) {}
+      copyBtn.addEventListener('click', () => {
+        if (isSelf) {
+          this.selfDeviceId = '';
+          localStorage.removeItem('lr_self_id');
+          setConnectStatus('已取消本机标记');
+        } else {
+          this.selfDeviceId = cleanId;
+          localStorage.setItem('lr_self_id', cleanId);
+          setConnectStatus(`已将 ${info.device_name || d.id} 标记为本机`);
+        }
+        this._renderHub();
       });
 
       const delBtn = document.createElement('button');

@@ -410,6 +410,34 @@ class UserModel {
     return true;
   }
 
+  Future<bool> updateProfile({String? displayName, String? avatar}) async {
+    final token = await bind.mainGetLocalOption(key: 'access_token');
+    if (token.trim().isEmpty) return false;
+    final base = await _apiServer();
+    if (base.isEmpty) return false;
+    final payload = <String, dynamic>{};
+    if (displayName != null) payload['display_name'] = displayName.trim();
+    if (avatar != null) payload['avatar'] = avatar.trim();
+    final url =
+        Uri.parse('${base.replaceAll(RegExp(r'/+$'), '')}/api/profile');
+    final resp = await http.post(
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ${token.trim()}',
+      },
+      body: jsonEncode(payload),
+    );
+    _throwIfError(resp);
+    final decoded = jsonDecode(decode_http_response(resp));
+    if (decoded is Map<String, dynamic> && decoded['user'] is Map) {
+      final user = decoded['user'] as Map;
+      final name = (user['display_name'] ?? user['name'] ?? '').toString();
+      if (name.isNotEmpty) userName.value = name;
+    }
+    return true;
+  }
+
   void _throwIfError(http.Response resp) {
     final Map<String, dynamic> body;
     try {

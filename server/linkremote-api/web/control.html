@@ -12,9 +12,9 @@
   <link rel="manifest" href="/remote/manifest.webmanifest">
   <link rel="icon" href="/remote/assets/app-icon.png">
   <link rel="apple-touch-icon" href="/remote/assets/app-icon.png">
-  <link rel="stylesheet" href="/remote/assets/control.css?v=20261221g">
+  <link rel="stylesheet" href="/remote/assets/control.css?v=20261221h">
   <script src="/remote/assets/tweetnacl.min.js"></script>
-  <script type="module" src="/remote/assets/control.js?v=20261221g"></script>
+  <script type="module" src="/remote/assets/control.js?v=20261221h"></script>
 </head>
 <body>
   <!-- Single-page unified Hub: Device list + Quick connect + Account -->
@@ -31,7 +31,7 @@
         <span id="codec-badge" class="codec-badge">检测解码…</span>
         <span id="online-pill" class="online-pill" hidden>0 台在线</span>
         <button id="hub-refresh-btn" class="icon-btn" type="button" title="刷新设备在线状态" hidden>刷新</button>
-        <button id="hub-auth-btn" class="btn btn-ghost btn-sm" type="button">登录</button>
+        <button id="hub-auth-btn" class="account-pill" type="button">登录</button>
       </div>
     </header>
 
@@ -151,6 +151,34 @@
       <div class="dialog-actions">
         <button id="login-cancel" class="btn" type="button">取消</button>
         <button id="login-submit" class="btn btn-primary btn-auto" type="submit">登录</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Inline Profile Dialog -->
+  <dialog id="profile-dialog" class="ctrl-dialog">
+    <form id="profile-form">
+      <h2>账号资料</h2>
+      <p id="profile-email" class="dialog-note">—</p>
+      <div class="profile-avatar-row">
+        <div id="profile-avatar-preview" class="avatar-lg">U</div>
+        <label class="btn btn-ghost btn-sm avatar-upload">
+          更换头像
+          <input id="profile-avatar-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+        </label>
+        <button id="profile-avatar-clear" class="btn btn-ghost btn-sm" type="button">清除</button>
+      </div>
+      <div class="field">
+        <label for="profile-name">昵称</label>
+        <input id="profile-name" type="text" maxlength="32" placeholder="输入显示昵称">
+      </div>
+      <div id="profile-error" class="status-banner error" hidden></div>
+      <div class="dialog-actions profile-actions">
+        <button id="profile-logout" class="btn btn-danger-ghost btn-sm" type="button">退出登录</button>
+        <div class="profile-right-actions">
+          <button id="profile-cancel" class="btn" type="button">取消</button>
+          <button id="profile-save" class="btn btn-primary btn-auto" type="submit">保存</button>
+        </div>
       </div>
     </form>
   </dialog>
