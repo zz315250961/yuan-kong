@@ -12,9 +12,9 @@
   <link rel="manifest" href="/remote/manifest.webmanifest">
   <link rel="icon" href="/remote/assets/app-icon.png">
   <link rel="apple-touch-icon" href="/remote/assets/app-icon.png">
-  <link rel="stylesheet" href="/remote/assets/control.css?v=20261221i">
+  <link rel="stylesheet" href="/remote/assets/control.css?v=20261221j">
   <script src="/remote/assets/tweetnacl.min.js"></script>
-  <script type="module" src="/remote/assets/control.js?v=20261221i"></script>
+  <script type="module" src="/remote/assets/control.js?v=20261221j"></script>
 </head>
 <body>
   <!-- Single-page unified Hub: Device list + Quick connect + Account -->
@@ -270,6 +270,21 @@
         <button class="btn" type="button" data-close-dialog="profile-dialog">关闭</button>
       </div>
     </div>
+  </dialog>
+
+  <!-- Reusable themed confirm / prompt dialog (replaces ugly native browser popups) -->
+  <dialog id="app-modal" class="ctrl-dialog app-modal">
+    <form id="app-modal-form">
+      <h2 id="app-modal-title">确认操作</h2>
+      <p id="app-modal-message" class="dialog-note"></p>
+      <div id="app-modal-input-wrap" class="field" hidden>
+        <input id="app-modal-input" type="text" autocomplete="off">
+      </div>
+      <div class="dialog-actions">
+        <button id="app-modal-cancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="app-modal-ok" class="btn btn-primary btn-auto" type="submit">确定</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="password-dialog" class="ctrl-dialog">

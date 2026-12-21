@@ -115,6 +115,14 @@ const els = {
   resetPwd: $('#reset-password'),
   resetError: $('#reset-error'),
   resetSubmit: $('#reset-submit'),
+  appModal: $('#app-modal'),
+  appModalForm: $('#app-modal-form'),
+  appModalTitle: $('#app-modal-title'),
+  appModalMessage: $('#app-modal-message'),
+  appModalInputWrap: $('#app-modal-input-wrap'),
+  appModalInput: $('#app-modal-input'),
+  appModalCancel: $('#app-modal-cancel'),
+  appModalOk: $('#app-modal-ok'),
   imeInput: $('#ime-input'),
   passwordDialog: $('#password-dialog'),
   passwordForm: $('#password-form'),
@@ -168,6 +176,49 @@ function toast(msg, ms = 2200) {
   els.toast.hidden = false;
   clearTimeout(toast._timer);
   toast._timer = setTimeout(() => { els.toast.hidden = true; }, ms);
+}
+
+/** Sleek themed confirm/prompt dialog replacing native window.confirm/prompt. */
+function openAppModal({ title, message, okText = '确定', danger = false, inputType = null, inputValue = '', placeholder = '', maxLength = 64 }) {
+  return new Promise((resolve) => {
+    els.appModalTitle.textContent = title || '确认操作';
+    els.appModalMessage.textContent = message || '';
+    els.appModalOk.textContent = okText;
+    els.appModalOk.classList.toggle('btn-danger', danger);
+    els.appModalOk.classList.toggle('btn-primary', !danger);
+    const hasInput = Boolean(inputType);
+    els.appModalInputWrap.hidden = !hasInput;
+    if (hasInput) {
+      els.appModalInput.type = inputType;
+      els.appModalInput.value = inputValue;
+      els.appModalInput.placeholder = placeholder;
+      els.appModalInput.maxLength = maxLength;
+    }
+
+    const cleanup = (val) => {
+      els.appModalForm.onsubmit = null;
+      els.appModalCancel.onclick = null;
+      els.appModal.oncancel = null;
+      if (els.appModal.open) els.appModal.close();
+      resolve(val);
+    };
+    els.appModalForm.onsubmit = (e) => {
+      e.preventDefault();
+      cleanup(hasInput ? els.appModalInput.value : true);
+    };
+    els.appModalCancel.onclick = () => cleanup(hasInput ? null : false);
+    els.appModal.oncancel = (e) => {
+      e.preventDefault();
+      cleanup(hasInput ? null : false);
+    };
+    els.appModal.showModal();
+    if (hasInput) {
+      els.appModalInput.focus();
+      els.appModalInput.select?.();
+    } else {
+      els.appModalCancel.focus();
+    }
+  });
 }
 
 function setConnectStatus(msg, isError = false) {
@@ -1523,7 +1574,15 @@ class WebRemoteController {
           kick.className = 'btn btn-danger-ghost btn-sm';
           kick.textContent = '退出';
           kick.addEventListener('click', async () => {
-            const pwd = window.prompt('请输入当前账号密码以确认退出该会话：');
+            const pwd = await openAppModal({
+              title: '退出该登录会话',
+              message: `请输入当前账号密码以退出「${s.device_name || '浏览器/客户端'}」：`,
+              okText: '确认退出',
+              danger: true,
+              inputType: 'password',
+              placeholder: '当前账号密码',
+              maxLength: 512,
+            });
             if (!pwd) return;
             const r = await fetch(`${apiPrefix()}/api/sessions/${encodeURIComponent(s.id)}/revoke`, {
               method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
@@ -1712,7 +1771,15 @@ class WebRemoteController {
       renameBtn.textContent = '重命名';
       renameBtn.addEventListener('click', async () => {
         const currentName = info.device_name || d.id || '';
-        const nextName = window.prompt('输入新的设备名称（留空恢复原名）：', currentName);
+        const nextName = await openAppModal({
+          title: '重命名设备',
+          message: `为设备 ${this._formatId(d.id)} 设置便于识别的备注名（留空恢复原名）：`,
+          okText: '保存',
+          inputType: 'text',
+          inputValue: currentName,
+          placeholder: '输入设备备注名',
+          maxLength: 64,
+        });
         if (nextName === null) return;
         try {
           const resp = await fetch(`${apiPrefix()}/api/peers/${encodeURIComponent(d.uuid)}/rename`, {
@@ -1750,7 +1817,13 @@ class WebRemoteController {
       delBtn.className = 'util-btn danger';
       delBtn.textContent = '删除';
       delBtn.addEventListener('click', async () => {
-        if (!window.confirm(`确定从「我的设备」中删除 ${info.device_name || d.id}？`)) return;
+        const ok = await openAppModal({
+          title: '删除设备',
+          message: `确定从「我的设备」中移除「${info.device_name || d.id}」？仅移除列表记录，不会退出账号。`,
+          okText: '确认删除',
+          danger: true,
+        });
+        if (!ok) return;
         try {
           const resp = await fetch(`${apiPrefix()}/api/peers/${encodeURIComponent(d.uuid)}`, {
             method: 'DELETE',
