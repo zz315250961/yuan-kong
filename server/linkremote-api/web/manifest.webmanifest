@@ -1,0 +1,19 @@
+{
+  "name": "LinkRemote 网页远控",
+  "short_name": "LinkRemote",
+  "description": "在 iPhone、鸿蒙、安卓及电脑浏览器中高清稳定地远程控制您的 LinkRemote 设备。",
+  "start_url": "/remote/control",
+  "scope": "/remote/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "icons": [
+    {
+      "src": "/remote/assets/app-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="description" content="LinkRemote 网页远控客户端，支持 iPhone、鸿蒙、安卓与电脑浏览器高清操控远程桌面。">
+  <meta name="theme-color" content="#0b0f17">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="LinkRemote">
+  <title>网页远控｜LinkRemote</title>
+  <link rel="manifest" href="/remote/manifest.webmanifest">
+  <link rel="icon" href="/remote/assets/app-icon.png">
+  <link rel="apple-touch-icon" href="/remote/assets/app-icon.png">
+  <link rel="stylesheet" href="/remote/assets/control.css?v=20261221">
+  <script src="/remote/assets/tweetnacl.min.js"></script>
+  <script type="module" src="/remote/assets/control.js?v=20261221"></script>
+</head>
+<body>
+  <section id="connect-screen" class="connect-screen">
+    <div class="connect-card">
+      <div class="brand-row">
+        <img src="/remote/assets/app-icon.png" alt="LinkRemote">
+        <div>
+          <h1>LinkRemote 网页远控</h1>
+          <p>支持 iPhone / 鸿蒙 / 安卓 / 电脑浏览器 · 端到端加密</p>
+        </div>
+      </div>
+
+      <form id="connect-form">
+        <div class="field">
+          <label for="peer-id">目标设备 ID</label>
+          <input id="peer-id" name="peerId" type="text" inputmode="numeric" autocomplete="off" placeholder="例如 1944286279" required>
+        </div>
+        <div class="field">
+          <label for="peer-password">连接密码（同账号登录可留空免密）</label>
+          <input id="peer-password" name="password" type="password" autocomplete="current-password" placeholder="留空将优先尝试同账号免密直连">
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="quality-select">画质</label>
+            <select id="quality-select">
+              <option value="4" selected>超清优先（推荐）</option>
+              <option value="3">均衡</option>
+              <option value="2">流畅省流</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="fps-select">帧率</label>
+            <select id="fps-select">
+              <option value="30" selected>30 FPS（稳定）</option>
+              <option value="60">60 FPS（高刷）</option>
+            </select>
+          </div>
+        </div>
+        <button id="connect-btn" class="btn btn-primary" type="submit">连接远程桌面</button>
+      </form>
+
+      <div id="connect-status" class="status-banner" hidden></div>
+
+      <div class="connect-footer">
+        <span id="codec-badge" class="codec-badge">检测解码能力…</span>
+        <a id="manage-link" href="/remote/manage">我的设备 / 登录</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="session-screen" class="session-screen" hidden>
+    <div id="viewport" class="viewport">
+      <canvas id="remote-canvas"></canvas>
+    </div>
+
+    <div id="session-overlay" class="session-overlay" hidden>正在连接远程桌面…</div>
+    <div id="session-toast" class="session-toast" hidden></div>
+
+    <button id="tb-toggle" class="tb-toggle" type="button" title="收起/展开工具栏" aria-label="收起或展开工具栏">⋯</button>
+
+    <div id="toolbar" class="toolbar" role="toolbar" aria-label="远控工具栏">
+      <span id="tb-stat" class="tb-stat">连接中</span>
+      <button id="btn-mode" class="tb-btn active" type="button">触控</button>
+      <button id="btn-keyboard" class="tb-btn" type="button">键盘</button>
+      <button id="btn-shortcuts" class="tb-btn active" type="button">快捷键</button>
+      <button id="btn-fit" class="tb-btn" type="button">适应</button>
+      <button id="btn-display" class="tb-btn" type="button" hidden>屏幕 1</button>
+      <button id="btn-quality" class="tb-btn" type="button">超清</button>
+      <button id="btn-clipboard" class="tb-btn" type="button">剪贴板</button>
+      <button id="btn-fullscreen" class="tb-btn" type="button">全屏</button>
+      <button id="btn-refresh" class="tb-btn" type="button">重刷</button>
+      <button id="btn-disconnect" class="tb-btn danger" type="button">断开</button>
+    </div>
+
+    <div id="shortcut-bar" class="shortcut-bar" aria-label="常用快捷键">
+      <button class="key-chip" type="button" data-key="Esc">Esc</button>
+      <button class="key-chip" type="button" data-key="Win">Win</button>
+      <button class="key-chip" type="button" data-combo="Ctrl+C">Ctrl+C</button>
+      <button class="key-chip" type="button" data-combo="Ctrl+V">Ctrl+V</button>
+      <button class="key-chip" type="button" data-combo="Ctrl+A">Ctrl+A</button>
+      <button class="key-chip" type="button" data-combo="Ctrl+Z">Ctrl+Z</button>
+      <button class="key-chip" type="button" data-combo="Alt+Tab">Alt+Tab</button>
+      <button class="key-chip" type="button" data-key="Backspace">退格</button>
+      <button class="key-chip" type="button" data-key="Return">回车</button>
+      <button class="key-chip" type="button" data-key="Delete">Del</button>
+      <button class="key-chip" type="button" data-key="UpArrow">↑</button>
+      <button class="key-chip" type="button" data-key="DownArrow">↓</button>
+      <button class="key-chip" type="button" data-key="LeftArrow">←</button>
+      <button class="key-chip" type="button" data-key="RightArrow">→</button>
+    </div>
+
+    <textarea id="ime-input" class="ime-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="远程键盘输入"></textarea>
+  </section>
+
+  <dialog id="password-dialog" class="ctrl-dialog">
+    <form id="password-form">
+      <h2>需要连接密码</h2>
+      <p id="password-reason" class="dialog-note">请输入目标设备的访问密码。</p>
+      <div class="field">
+        <input id="dialog-password" type="password" autocomplete="current-password" placeholder="设备连接密码" required>
+      </div>
+      <div class="dialog-actions">
+        <button id="password-cancel" class="btn" type="button">取消</button>
+        <button class="btn btn-primary btn-auto" type="submit">确认连接</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="clipboard-dialog" class="ctrl-dialog">
+    <h2>同步剪贴板到远程电脑</h2>
+    <div class="field">
+      <textarea id="clipboard-text" rows="5" placeholder="粘贴或输入要发送到远程电脑的文本…"></textarea>
+    </div>
+    <div class="dialog-actions">
+      <button id="clipboard-close" class="btn" type="button">关闭</button>
+      <button id="clipboard-send" class="btn btn-primary btn-auto" type="button">发送文本</button>
+    </div>
+  </dialog>
+</body>
+</html>

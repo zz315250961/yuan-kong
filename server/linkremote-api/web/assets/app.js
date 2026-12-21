@@ -154,15 +154,23 @@ function renderDevice(device) {
   const canCopyId = Boolean(device.id) && !controllerOnly && device.can_connect !== false;
 
   const actions = document.createElement('div');
+  const controlBtn = actionButton('网页控制', () => {
+    const url = `/remote/control?id=${encodeURIComponent(device.id)}&auto=1`;
+    window.open(url, '_blank', 'noopener');
+  });
+  controlBtn.disabled = !canCopyId;
+  const copyBtn = actionButton('复制 ID', async () => {
+    try {
+      await navigator.clipboard.writeText(device.id);
+      announce('设备 ID 已复制');
+    } catch (_) {
+      announce('复制失败，请手动选择设备 ID', true);
+    }
+  });
+  copyBtn.disabled = !canCopyId;
   actions.append(
-    actionButton('复制 ID', async () => {
-      try {
-        await navigator.clipboard.writeText(device.id);
-        announce('设备 ID 已复制');
-      } catch (_) {
-        announce('复制失败，请手动选择设备 ID', true);
-      }
-    }),
+    controlBtn,
+    copyBtn,
     actionButton('移除', async button => {
       const accountGeneration = accountRequest;
       if (!window.confirm('仅移除此登记记录，不等于退出账号。客户端再次登录或同步账号时，设备可能重新出现。确定移除？')) return;
@@ -181,7 +189,6 @@ function renderDevice(device) {
       }
     }, 'remove'),
   );
-  actions.querySelector('button').disabled = !canCopyId;
 
   row.append(
     tableCell('设备', name),

@@ -11,6 +11,7 @@ import 'package:flutter_hbb/common/widgets/my_devices.dart';
 import 'package:flutter_hbb/common/widgets/live_software_update.dart';
 import 'package:flutter_hbb/common/widgets/remote_home_layout.dart';
 import 'package:flutter_hbb/common/widgets/software_update_action.dart';
+import 'package:flutter_hbb/common/widgets/web_control_hint.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
@@ -125,9 +126,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       buildPluginEntry(),
       if (!isWeb)
         const Padding(
-          padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
+          padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
           child: LiveSoftwareUpdateCompactButton(),
         ),
+      if (!isWeb) const WebControlHintCard(compact: true),
     ];
     if (isIncomingOnly) {
       children.addAll([
@@ -752,6 +754,21 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   void initState() {
     super.initState();
+    if (!isWeb && !bind.isOutgoingOnly()) {
+      Future.microtask(() async {
+        try {
+          if (await mainGetBoolOption(kOptionStopService)) {
+            await start_service(true);
+            if (mounted && svcStopped.value) {
+              svcStopped.value = false;
+              setState(() {});
+            }
+          }
+        } catch (e) {
+          debugPrint('Auto-start desktop service failed: $e');
+        }
+      });
+    }
     _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
       await gFFI.serverModel.fetchID();
       final error = await bind.mainGetError();

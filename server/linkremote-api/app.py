@@ -73,6 +73,12 @@ VALID_PURPOSES = ("register", "reset", "change_email")
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8", "no-cache"),
     "/manage": ("manage.html", "text/html; charset=utf-8", "no-cache"),
+    "/control": ("control.html", "text/html; charset=utf-8", "no-cache"),
+    "/manifest.webmanifest": (
+        "manifest.webmanifest",
+        "application/manifest+json; charset=utf-8",
+        "public, max-age=3600",
+    ),
     "/assets/site.css": (
         "assets/site.css",
         "text/css; charset=utf-8",
@@ -88,6 +94,31 @@ STATIC_FILES = {
         "text/javascript; charset=utf-8",
         "public, max-age=3600",
     ),
+    "/assets/control.css": (
+        "assets/control.css",
+        "text/css; charset=utf-8",
+        "public, max-age=3600",
+    ),
+    "/assets/control.js": (
+        "assets/control.js",
+        "text/javascript; charset=utf-8",
+        "public, max-age=3600",
+    ),
+    "/assets/protocol.js": (
+        "assets/protocol.js",
+        "text/javascript; charset=utf-8",
+        "public, max-age=3600",
+    ),
+    "/assets/codec.js": (
+        "assets/codec.js",
+        "text/javascript; charset=utf-8",
+        "public, max-age=3600",
+    ),
+    "/assets/tweetnacl.min.js": (
+        "assets/tweetnacl.min.js",
+        "text/javascript; charset=utf-8",
+        "public, max-age=86400",
+    ),
     "/assets/app-icon.png": (
         "assets/app-icon.png",
         "image/png",
@@ -98,7 +129,8 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
         "form-action 'self'; img-src 'self' data:; object-src 'none'; "
-        "script-src 'self'; style-src 'self'; connect-src 'self'"
+        "script-src 'self'; style-src 'self'; "
+        "connect-src 'self' wss://zperme.top wss://remote.zperme.top"
     ),
     "Permissions-Policy": (
         "camera=(), microphone=(), geolocation=(), display-capture=()"
@@ -504,7 +536,8 @@ class Handler(BaseHTTPRequestHandler):
         if not origin:
             return False
         if ALLOWED_ORIGIN:
-            return hmac.compare_digest(origin, ALLOWED_ORIGIN)
+            allowed = [o.strip().rstrip("/") for o in ALLOWED_ORIGIN.split(",") if o.strip()]
+            return any(hmac.compare_digest(origin, item) for item in allowed)
         host = (self.headers.get("Host") or "").strip()
         if not host:
             return False
