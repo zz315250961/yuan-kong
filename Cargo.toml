@@ -1,6 +1,6 @@
 [package]
 name = "linkremote"
-version = "1.0.52"
+version = "1.0.53"
 authors = ["LinkRemote Contributors"]
 edition = "2021"
 build= "build.rs"
