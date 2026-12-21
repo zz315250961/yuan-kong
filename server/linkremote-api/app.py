@@ -239,10 +239,16 @@ def init_db():
                 os          TEXT NOT NULL DEFAULT '',
                 device_name TEXT NOT NULL DEFAULT '',
                 last_login  TEXT NOT NULL,
+                alias       TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (user_id, uuid)
             )
             """
         )
+        device_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(devices)").fetchall()
+        }
+        if "alias" not in device_cols:
+            conn.execute("ALTER TABLE devices ADD COLUMN alias TEXT NOT NULL DEFAULT ''")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tokens_user ON tokens(user_id)"
         )
@@ -1017,28 +1023,44 @@ class Handler(BaseHTTPRequestHandler):
                 "SELECT * FROM devices WHERE user_id = ? ORDER BY last_login DESC",
                 (user["id"],),
             ).fetchall()
-            latest_by_id = {
-                r["clean_id"]: r["latest"]
-                for r in conn.execute(
-                    "SELECT REPLACE(TRIM(id), ' ', '') AS clean_id, MAX(last_login) AS latest "
-                    "FROM devices WHERE TRIM(id) != '' GROUP BY clean_id"
-                ).fetchall()
-            }
+            latest_owner = {}
+            for lr in conn.execute(
+                "SELECT REPLACE(TRIM(id), ' ', '') AS clean_id, user_id, last_login "
+                "FROM devices WHERE TRIM(id) != '' ORDER BY last_login DESC"
+            ).fetchall():
+                cid = lr["clean_id"]
+                if cid not in latest_owner:
+                    latest_owner[cid] = (lr["user_id"], lr["last_login"] or "")
         data = []
         now_utc = datetime.datetime.now(datetime.timezone.utc)
         for r in rows:
             device_id = r["id"].strip()
             if device_id in ("0", "NA", "null", "unknown"):
                 device_id = ""
+            alias = ""
+            try:
+                alias = (r["alias"] or "").strip()
+            except (KeyError, IndexError):
+                alias = ""
             info = {
                 "os": r["os"],
-                "device_name": r["device_name"],
+                "device_name": alias or r["device_name"],
+                "original_name": r["device_name"],
             }
             controller_only = r["os"].lower() in ("ios", "ipados")
             clean_id = device_id.replace(" ", "")
-            last_login = latest_by_id.get(clean_id) or (r["last_login"] or "")
+            own_last_login = r["last_login"] or ""
+            owner_info = latest_owner.get(clean_id)
+            switched_account = bool(
+                clean_id
+                and not controller_only
+                and owner_info is not None
+                and owner_info[0] != user["id"]
+                and owner_info[1] > own_last_login
+            )
+            last_login = own_last_login
             online = False
-            if not controller_only and last_login:
+            if not controller_only and not switched_account and last_login:
                 try:
                     ts = last_login.strip()
                     if ts.endswith("Z"):
@@ -1057,13 +1079,14 @@ class Handler(BaseHTTPRequestHandler):
                     # Derived from authenticated /api/heartbeat freshness (<= 180s).
                     "status": 1 if online else 0,
                     "online": online,
+                    "switched_account": switched_account,
                     "can_connect": bool(device_id) and not controller_only,
                     "controller_only": controller_only,
                     "last_login": last_login,
                     "user": user["email"],
                     "user_name": user["email"],
                     "device_group_name": None,
-                    "note": "",
+                    "note": alias,
                 }
             )
         online_first = sorted([d for d in data if d["online"]], key=lambda d: d["last_login"] or "", reverse=True)
@@ -1160,6 +1183,28 @@ class Handler(BaseHTTPRequestHandler):
                     and hmac.compare_digest(row["salt"], salt)
                 )
         self._send_json({"verified": bool(matched)})
+
+    def handle_rename_device(self, uuid):
+        """重命名当前账号下的设备备注名。"""
+        user = self._auth_user()
+        if user is None:
+            return self._error(401, "登录已失效，请重新登录")
+        uuid = (uuid or "").strip()
+        if not uuid:
+            return self._error(400, "缺少设备标识")
+        body = self._read_body()
+        alias = body_text(body, "name").strip()
+        if len(alias) > 64:
+            return self._error(400, "设备名称过长，请控制在 64 个字符以内")
+        with db_connect() as conn:
+            cur = conn.execute(
+                "UPDATE devices SET alias = ? WHERE user_id = ? AND uuid = ?",
+                (alias, user["id"], uuid),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return self._error(404, "未找到该设备")
+        self._send_json({"ok": True, "name": alias})
 
     def handle_delete_device(self, uuid):
         """删除当前账号下的设备记录。"""
@@ -1293,6 +1338,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_sessions()
         if path.startswith("/api/sessions/") and path.endswith("/revoke") and method == "POST":
             return self.handle_revoke_session(unquote(path[len("/api/sessions/"):-len("/revoke")]))
+        if path.startswith("/api/peers/") and path.endswith("/rename") and method == "POST":
+            return self.handle_rename_device(unquote(path[len("/api/peers/"):-len("/rename")]))
         if path.startswith("/api/peers/") and method == "DELETE":
             return self.handle_delete_device(unquote(path.rsplit("/", 1)[-1]))
 

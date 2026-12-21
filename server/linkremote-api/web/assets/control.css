@@ -387,15 +387,36 @@ input:focus, select:focus, textarea:focus {
   color: var(--muted);
 }
 
+.state-badge.switched {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.state-badge.switched::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f59e0b;
+}
+.device-card.is-switched {
+  border-color: rgba(245, 158, 11, 0.28);
+}
+.switched-hint {
+  font-size: 11.5px;
+  color: #fcd34d;
+  margin-top: -4px;
+}
 .card-actions {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   align-items: center;
 }
 .card-actions .btn-connect {
-  flex: 1;
-  padding: 9px 12px;
-  font-size: 13.5px;
+  flex: 1 1 110px;
+  padding: 9px 10px;
+  font-size: 13px;
 }
 
 /* ---- Session Screen ---- */

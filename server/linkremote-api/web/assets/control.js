@@ -1005,7 +1005,11 @@ class WebRemoteController {
     if (msg.type === 'login_response') {
       if (msg.error) {
         if (/password/i.test(msg.error) || msg.error.includes('密码')) {
-          this._promptPassword(`认证未通过：${msg.error}`);
+          const matchedDev = this.devices.find((d) => String(d.id || '').replace(/\s+/g, '') === this.peerId);
+          const hint = matchedDev?.switched_account
+            ? '该设备已切换登录其他账号，无法免密连接；请输入该设备的连接密码，或先从列表删除。'
+            : `认证未通过：${msg.error === 'Empty Password' ? '未能免密认证，请输入设备连接密码' : msg.error}`;
+          this._promptPassword(hint);
         } else {
           setConnectStatus(`登录失败：${msg.error}`, true);
           this.disconnect(false, `登录失败：${msg.error}`);
@@ -1266,10 +1270,11 @@ class WebRemoteController {
       const info = d.info || {};
       const os = String(info.os || '').toLowerCase();
       const isOnline = d.online === true || d.status === 1;
+      const isSwitched = d.switched_account === true;
       const canCtrl = Boolean(d.id) && !d.controller_only && d.can_connect !== false;
 
       const card = document.createElement('article');
-      card.className = isOnline ? 'device-card is-online' : 'device-card';
+      card.className = isOnline ? 'device-card is-online' : (isSwitched ? 'device-card is-switched' : 'device-card');
 
       const top = document.createElement('div');
       top.className = 'card-top';
@@ -1293,8 +1298,8 @@ class WebRemoteController {
       idWrap.append(osBadge, titleBox);
 
       const state = document.createElement('span');
-      state.className = isOnline ? 'state-badge online' : 'state-badge offline';
-      state.textContent = d.controller_only ? '控制端' : (isOnline ? '在线' : '离线');
+      state.className = isOnline ? 'state-badge online' : (isSwitched ? 'state-badge switched' : 'state-badge offline');
+      state.textContent = d.controller_only ? '控制端' : (isOnline ? '在线' : (isSwitched ? '已换账号' : '离线'));
       top.append(idWrap, state);
 
       const meta = document.createElement('div');
@@ -1305,19 +1310,52 @@ class WebRemoteController {
       seenText.textContent = `最近心跳：${this._formatRelativeTime(d.last_login)}`;
       meta.append(osText, seenText);
 
+      const switchedHint = isSwitched ? document.createElement('div') : null;
+      if (switchedHint) {
+        switchedHint.className = 'switched-hint';
+        switchedHint.textContent = '已登录其他账号或已退出，免密连接已失效';
+      }
+
       const actions = document.createElement('div');
       actions.className = 'card-actions';
 
       const ctrlBtn = document.createElement('button');
       ctrlBtn.type = 'button';
       ctrlBtn.className = isOnline ? 'btn btn-primary btn-connect' : 'btn btn-ghost btn-connect';
-      ctrlBtn.textContent = isOnline ? '立即控制' : '尝试连接';
+      ctrlBtn.textContent = isOnline ? '立即控制' : (isSwitched ? '输密连接' : '尝试连接');
       ctrlBtn.disabled = !canCtrl;
       ctrlBtn.addEventListener('click', () => {
         els.peerId.value = d.id;
         this.quality = Number(els.qualitySelect.value) || ImageQuality.Best;
         this.fps = Number(els.fpsSelect.value) || 30;
         this.startConnect(String(d.id).replace(/\s+/g, ''), '');
+      });
+
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'btn btn-ghost btn-sm';
+      renameBtn.textContent = '重命名';
+      renameBtn.addEventListener('click', async () => {
+        const currentName = info.device_name || d.id || '';
+        const nextName = window.prompt('输入新的设备名称（留空恢复原名）：', currentName);
+        if (nextName === null) return;
+        try {
+          const resp = await fetch(`${apiPrefix()}/api/peers/${encodeURIComponent(d.uuid)}/rename`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: nextName.trim() }),
+          });
+          const body = await resp.json().catch(() => ({}));
+          if (!resp.ok || body.error) {
+            setConnectStatus(body.error || '重命名失败', true);
+            return;
+          }
+          await this._loadHubDevices(true);
+          setConnectStatus('设备名称已更新');
+        } catch (_) {
+          setConnectStatus('重命名失败，请检查网络', true);
+        }
       });
 
       const copyBtn = document.createElement('button');
@@ -1332,8 +1370,33 @@ class WebRemoteController {
         } catch (_) {}
       });
 
-      actions.append(ctrlBtn, copyBtn);
-      card.append(top, meta, actions);
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-danger-ghost btn-sm';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(`确定从「我的设备」中删除 ${info.device_name || d.id}？`)) return;
+        try {
+          const resp = await fetch(`${apiPrefix()}/api/peers/${encodeURIComponent(d.uuid)}`, {
+            method: 'DELETE',
+            credentials: 'same-origin',
+          });
+          if (!resp.ok) {
+            setConnectStatus('删除失败，请重试', true);
+            return;
+          }
+          this.devices = this.devices.filter((item) => item.uuid !== d.uuid);
+          this._renderHub();
+          setConnectStatus('已删除该设备');
+        } catch (_) {
+          setConnectStatus('删除失败，请检查网络', true);
+        }
+      });
+
+      actions.append(ctrlBtn, renameBtn, copyBtn, delBtn);
+      card.append(top, meta);
+      if (switchedHint) card.append(switchedHint);
+      card.append(actions);
       els.deviceGrid.append(card);
     }
   }
