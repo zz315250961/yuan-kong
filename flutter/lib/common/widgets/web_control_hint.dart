@@ -93,7 +93,7 @@ class WebControlHintCard extends StatelessWidget {
                           color: theme.textTheme.bodySmall?.color
                               ?.withOpacity(0.82),
                         ),
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ],
