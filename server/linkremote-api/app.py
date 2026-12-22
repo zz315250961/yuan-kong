@@ -25,6 +25,7 @@ LinkRemote 认证 API 服务（自建，替代 RustDesk 官方账号服务）
   pm2 save
 """
 
+import base64
 import datetime
 from contextlib import contextmanager
 import hashlib
@@ -34,7 +35,9 @@ import os
 import re
 import secrets
 import smtplib
+import socket
 import sqlite3
+import struct
 import sys
 import threading
 import time
@@ -509,6 +512,174 @@ def upsert_device(
 _rate_lock = threading.Lock()
 _rate_hits: dict[str, list[float]] = {}
 _session_revoke_attempts = account_sessions.RevokeAttemptLimiter()
+
+_hbbs_pub_cache = None
+_hbbs_probe_lock = threading.Lock()
+_hbbs_probe_cache: dict[str, tuple[float, bool]] = {}
+HBBS_PUB_PATH = os.environ.get("LINKREMOTE_HBBS_PUB", "/opt/yuan-kong/data/id_ed25519.pub")
+HBBS_WS_PORT = int(os.environ.get("LINKREMOTE_HBBS_WS_PORT", "21118"))
+HBBS_PROBE_TTL_SECONDS = 15
+
+
+def _pb_varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def _pb_bytes(num: int, data: bytes) -> bytes:
+    return _pb_varint((num << 3) | 2) + _pb_varint(len(data)) + data
+
+
+def _pb_str(num: int, text: str) -> bytes:
+    return _pb_bytes(num, text.encode("utf-8"))
+
+
+def _pb_varint_field(num: int, val: int) -> bytes:
+    return _pb_varint((num << 3) | 0) + _pb_varint(val)
+
+
+def _pb_read_fields(buf: bytes):
+    pos = 0
+    out = []
+    n = len(buf)
+    while pos < n:
+        tag = 0
+        shift = 0
+        while pos < n:
+            b = buf[pos]
+            pos += 1
+            tag |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                break
+            shift += 7
+        num, wire = tag >> 3, tag & 7
+        if wire == 0:
+            v = 0
+            shift = 0
+            while pos < n:
+                b = buf[pos]
+                pos += 1
+                v |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+            out.append((num, wire, v))
+        elif wire == 2:
+            ln = 0
+            shift = 0
+            while pos < n:
+                b = buf[pos]
+                pos += 1
+                ln |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+            out.append((num, wire, buf[pos : pos + ln]))
+            pos += ln
+        else:
+            break
+    return out
+
+
+def _get_hbbs_pub() -> str:
+    global _hbbs_pub_cache
+    if _hbbs_pub_cache is None:
+        try:
+            with open(HBBS_PUB_PATH, "r", encoding="utf-8") as f:
+                _hbbs_pub_cache = f.read().strip()
+        except OSError:
+            _hbbs_pub_cache = ""
+    return _hbbs_pub_cache
+
+
+def probe_hbbs_online(peer_id: str) -> bool:
+    """Authoritative real-time presence probe against local hbbs WS 21118 (cached)."""
+    clean = (peer_id or "").replace(" ", "").strip()
+    if not clean:
+        return False
+    now = time.time()
+    with _hbbs_probe_lock:
+        cached = _hbbs_probe_cache.get(clean)
+        if cached and now - cached[0] < HBBS_PROBE_TTL_SECONDS:
+            return cached[1]
+    pub = _get_hbbs_pub()
+    if not pub:
+        return False
+    online = False
+    sock = None
+    try:
+        sock = socket.create_connection(("127.0.0.1", HBBS_WS_PORT), timeout=1.5)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req = (
+            f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{HBBS_WS_PORT}\r\n"
+            f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        sock.sendall(req.encode("ascii"))
+        resp = b""
+        while b"\r\n\r\n" not in resp and len(resp) < 4096:
+            chunk = sock.recv(1024)
+            if not chunk:
+                break
+            resp += chunk
+        phr = (
+            _pb_str(1, clean)
+            + _pb_varint_field(2, 2)
+            + _pb_str(3, pub)
+            + _pb_varint_field(4, 0)
+            + _pb_str(6, "1.0.53")
+            + _pb_varint_field(8, 0)
+        )
+        payload = _pb_bytes(8, phr)
+        mask = os.urandom(4)
+        hdr = bytearray([0x82, 0x80 | len(payload)]) + mask
+        sock.sendall(
+            bytes(hdr) + bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+        )
+        sock.settimeout(1.5)
+        head = sock.recv(2)
+        if len(head) == 2:
+            ln = head[1] & 0x7F
+            if ln == 126:
+                ln = struct.unpack("!H", sock.recv(2))[0]
+            elif ln == 127:
+                ln = struct.unpack("!Q", sock.recv(8))[0]
+            data = b""
+            while len(data) < ln:
+                chunk = sock.recv(ln - len(data))
+                if not chunk:
+                    break
+                data += chunk
+            for num, wire, val in _pb_read_fields(data):
+                if num == 19:  # RelayResponse
+                    online = True
+                    break
+                if num == 11:  # PunchHoleResponse
+                    failure = None
+                    for snum, _swire, sval in _pb_read_fields(val):
+                        if snum == 3:
+                            failure = sval
+                    online = failure is None
+                    break
+    except OSError:
+        online = False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+    with _hbbs_probe_lock:
+        _hbbs_probe_cache[clean] = (now, online)
+    return online
 
 
 SAME_ACCOUNT_TICKET_TTL_SECONDS = 60
@@ -1079,6 +1250,10 @@ class Handler(BaseHTTPRequestHandler):
                     online = (now_utc - dt.astimezone(datetime.timezone.utc)).total_seconds() <= 180
                 except (ValueError, TypeError):
                     online = False
+            # Fallback to authoritative hbbs presence when GUI window is closed
+            # (background Windows service stays connected to hbbs without /api/heartbeat).
+            if not online and not controller_only and not switched_account and clean_id:
+                online = probe_hbbs_online(clean_id)
             raw_items.append(
                 {
                     "id": device_id,
@@ -1404,6 +1579,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_current_user()
         if path == "/api/heartbeat" and method == "POST":
             return self.handle_device_heartbeat()
+        if path == "/api/sysinfo" and method == "POST":
+            self._read_body()
+            return self._send_json({})
         if path == "/api/logout" and method == "POST":
             return self.handle_logout()
         if path == "/api/web/logout" and method == "POST":
