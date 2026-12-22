@@ -38,6 +38,7 @@ import smtplib
 import socket
 import sqlite3
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -516,6 +517,8 @@ _session_revoke_attempts = account_sessions.RevokeAttemptLimiter()
 _hbbs_pub_cache = None
 _hbbs_probe_lock = threading.Lock()
 _hbbs_probe_cache: dict[str, tuple[float, bool]] = {}
+_hbbs_ip_cache: tuple[float, dict[str, str]] = (0.0, {})
+_HBBS_IP_RE = re.compile(r"update_pk\s+(\d+)\s+\[::ffff:([0-9.]+)\]")
 HBBS_PUB_PATH = os.environ.get("LINKREMOTE_HBBS_PUB", "/opt/yuan-kong/data/id_ed25519.pub")
 HBBS_WS_PORT = int(os.environ.get("LINKREMOTE_HBBS_WS_PORT", "21118"))
 HBBS_PROBE_TTL_SECONDS = 15
@@ -598,6 +601,29 @@ def _get_hbbs_pub() -> str:
         except OSError:
             _hbbs_pub_cache = ""
     return _hbbs_pub_cache
+
+
+def get_hbbs_live_ips() -> dict[str, str]:
+    """Read latest known peer IPs from hbbs logs (cached 15s) so proxy IP rotation never breaks is_self."""
+    global _hbbs_ip_cache
+    now = time.time()
+    with _hbbs_probe_lock:
+        if now - _hbbs_ip_cache[0] < HBBS_PROBE_TTL_SECONDS:
+            return _hbbs_ip_cache[1]
+    mapping: dict[str, str] = {}
+    try:
+        out = subprocess.check_output(
+            ["docker", "logs", "--tail", "300", "hbbs"],
+            stderr=subprocess.STDOUT,
+            timeout=2.0,
+        ).decode("utf-8", errors="ignore")
+        for m in _HBBS_IP_RE.finditer(out):
+            mapping[m.group(1)] = m.group(2)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    with _hbbs_probe_lock:
+        _hbbs_ip_cache = (now, mapping)
+    return mapping
 
 
 def probe_hbbs_online(peer_id: str) -> bool:
@@ -1205,6 +1231,7 @@ class Handler(BaseHTTPRequestHandler):
                 if cid not in latest_owner:
                     latest_owner[cid] = (lr["user_id"], lr["last_login"] or "")
         client_ip = self._client_key()
+        hbbs_ips = get_hbbs_live_ips()
         raw_items = []
         now_utc = datetime.datetime.now(datetime.timezone.utc)
         for r in rows:
@@ -1271,7 +1298,7 @@ class Handler(BaseHTTPRequestHandler):
                     "user_name": user["email"],
                     "device_group_name": None,
                     "note": alias,
-                    "_ip": last_ip,
+                    "_ip": hbbs_ips.get(clean_id) or last_ip,
                 }
             )
         # Auto-detect "本机" safely: only when exactly one online device shares this request's IP.
