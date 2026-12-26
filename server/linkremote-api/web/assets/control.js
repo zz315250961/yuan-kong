@@ -2,9 +2,13 @@
  * LinkRemote Web Controller Engine
  * - Full NaCl E2E encryption matching src/client.rs byte-for-byte
  * - Same-account passwordless ticket auth via /remote/api/same-account-auth/issue
- * - High-quality WebCodecs (H.264 -> VP9 -> VP8) decoding
- * - Mobile-first touch & trackpad gestures + Chinese IME Unicode input
- * - Keepalive RTT monitoring & auto-reconnect
+ * - Dynamic WebCodecs (H.264 -> VP9 -> VP8) decoding with crash/stall auto-recovery
+ * - Mobile-first iPhone/HarmonyOS UX:
+ *   * Always-visible SVG remote/virtual cursor + tap ripple + cursor recenter
+ *   * Zero accidental auto-zoom; exact pinch-anchor zoom down to full-screen fit
+ *   * Visible iOS-Safari-compatible IME composer bar (Chinese Pinyin/voice + live mode)
+ *   * Fixed Ctrl/Alt hotkeys (chr field), atomic seq text, sticky modifiers, drag lock
+ *   * Silent-disconnect watchdog, visibilitychange recovery, exponential auto-reconnect
  */
 
 import {
@@ -13,10 +17,10 @@ import {
   ImageQuality,
   MOUSE_BUTTON,
   MOUSE_TYPE,
+  PreferCodec,
   decodeIdPk,
   decodeMessage,
   decodeRendezvousMessage,
-  PreferCodec,
   encodeClipboardText,
   encodeKeyEvent,
   encodeLoginRequest,
@@ -29,14 +33,22 @@ import {
   encodePunchHoleRequest,
   encodeRequestRelay,
   encodeTestDelay,
-} from './protocol.js';
-import { VideoRenderer, detectSupportedCodecs } from './codec.js';
+} from './protocol.js?v=20261226b';
+import { VideoRenderer, detectSupportedCodecs } from './codec.js?v=20261226b';
 
 const RS_PUB_KEY_B64 = 'POeMIX6duM6t5p1AiisDAtnNl1Kgu0k2iuseDwLFeDA=';
 const SAME_ACCOUNT_PREFIX = new TextEncoder().encode('LR_SAME_ACCT_V1:');
-const APP_VERSION = '1.0.52';
+const APP_VERSION = '1.0.54';
+const RECONNECT_DELAYS_MS = [1000, 2000, 3000, 5000, 8000, 12000];
+const KEEPALIVE_INTERVAL_MS = 4000;
+const DEAD_SOCKET_MS = 12000;
+const VIDEO_STALL_REFRESH_MS = 15000;
 
 const $ = (sel) => document.querySelector(sel);
+
+const isMobileDevice = () =>
+  Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+  /iPhone|iPad|iPod|Android|HarmonyOS|OpenHarmony|Mobile/i.test(navigator.userAgent || '');
 
 const els = {
   connectScreen: $('#connect-screen'),
@@ -51,23 +63,54 @@ const els = {
   sessionScreen: $('#session-screen'),
   viewport: $('#viewport'),
   canvas: $('#remote-canvas'),
+  remoteCursor: $('#remote-cursor'),
+  touchRipple: $('#touch-ripple'),
   overlay: $('#session-overlay'),
+  overlayText: $('#overlay-text'),
+  overlayActions: $('#overlay-actions'),
+  btnOverlayReconnect: $('#btn-overlay-reconnect'),
+  btnOverlayBack: $('#btn-overlay-back'),
   toast: $('#session-toast'),
   toolbar: $('#toolbar'),
   tbToggle: $('#tb-toggle'),
   tbStat: $('#tb-stat'),
-  shortcutBar: $('#shortcut-bar'),
+  tbStatText: $('#tb-stat-text'),
+  directIme: $('#direct-ime'),
+  moreMenu: $('#more-menu'),
+  menuDetail: $('#menu-detail'),
+  btnMore: $('#btn-more'),
   btnMode: $('#btn-mode'),
+  btnModeLabel: $('#btn-mode-label'),
   btnKeyboard: $('#btn-keyboard'),
   btnShortcuts: $('#btn-shortcuts'),
+  btnMousePod: $('#btn-mouse-pod'),
+  btnDraftIme: $('#btn-draft-ime'),
+  btnHideHud: $('#btn-hide-hud'),
   btnFit: $('#btn-fit'),
+  btnZoomIn: $('#btn-zoom-in'),
+  btnZoomOut: $('#btn-zoom-out'),
+  btnCenterCursor: $('#btn-center-cursor'),
+  mousePod: $('#mouse-pod'),
+  mouseWheel: $('#mouse-wheel'),
+  mousePodHandle: $('#mouse-pod-handle'),
+  btnLeftClick: $('#btn-left-click'),
+  btnRightClick: $('#btn-right-click'),
+  btnDragLock: $('#btn-drag-lock'),
+  btnScrollUp: $('#btn-scroll-up'),
+  btnScrollDown: $('#btn-scroll-down'),
   btnDisplay: $('#btn-display'),
-  btnQuality: $('#btn-quality'),
   btnClipboard: $('#btn-clipboard'),
   btnFullscreen: $('#btn-fullscreen'),
   btnRefresh: $('#btn-refresh'),
   btnDisconnect: $('#btn-disconnect'),
   btnBack: $('#btn-back'),
+  bottomDock: $('#bottom-dock'),
+  imeBar: $('#ime-bar'),
+  imeInput: $('#ime-input'),
+  imeSendBtn: $('#ime-send-btn'),
+  imeCloseBtn: $('#ime-close-btn'),
+  shortcutBar: $('#shortcut-bar'),
+  btnImeDone: $('#btn-ime-done'),
   hubRefreshBtn: $('#hub-refresh-btn'),
   hubAuthBtn: $('#hub-auth-btn'),
   ctaLoginBtn: $('#cta-login-btn'),
@@ -123,7 +166,6 @@ const els = {
   appModalInput: $('#app-modal-input'),
   appModalCancel: $('#app-modal-cancel'),
   appModalOk: $('#app-modal-ok'),
-  imeInput: $('#ime-input'),
   passwordDialog: $('#password-dialog'),
   passwordForm: $('#password-form'),
   passwordReason: $('#password-reason'),
@@ -171,11 +213,38 @@ function apiPrefix() {
   return '/remote';
 }
 
+function readStorage(key, fallback = null) {
+  try { return localStorage.getItem(key) ?? fallback; } catch (_) { return fallback; }
+}
+function writeStorage(key, val) {
+  try { localStorage.setItem(key, String(val)); } catch (_) {}
+}
+
 function toast(msg, ms = 2200) {
   els.toast.textContent = msg;
   els.toast.hidden = false;
   clearTimeout(toast._timer);
   toast._timer = setTimeout(() => { els.toast.hidden = true; }, ms);
+}
+
+async function copyTextSafe(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {}
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) {}
+  ta.remove();
+  return ok;
 }
 
 /** Sleek themed confirm/prompt dialog replacing native window.confirm/prompt. */
@@ -232,31 +301,41 @@ function setConnectStatus(msg, isError = false) {
 }
 
 const QUALITY_LABELS = {
-  [ImageQuality.Best]: '超清',
-  [ImageQuality.Balanced]: '均衡',
   [ImageQuality.Low]: '流畅',
+  [ImageQuality.Balanced]: '均衡',
+  [ImageQuality.Best]: '超清',
 };
 
-const QUALITY_ORDER = [ImageQuality.Best, ImageQuality.Balanced, ImageQuality.Low];
+const IME_SENTINEL = ' ';
+
+const QUALITY_ORDER = [ImageQuality.Low, ImageQuality.Balanced, ImageQuality.Best];
 
 class WebRemoteController {
   constructor() {
+    this.isMobile = isMobileDevice();
     this.codecSupport = null;
     this.rsPubKey = b64ToBytes(RS_PUB_KEY_B64);
     this.peerId = '';
     this.password = '';
-    this.quality = ImageQuality.Best;
-    this.fps = 30;
+
+    const savedQ = Number(readStorage('lr_quality', '0'));
+    const defaultQ = this.isMobile ? ImageQuality.Low : ImageQuality.Balanced;
+    this.quality = QUALITY_ORDER.includes(savedQ) ? savedQ : defaultQ;
+    const savedFps = Number(readStorage('lr_fps', '30'));
+    this.fps = savedFps === 60 ? 60 : 30;
+
     this.userDisconnected = false;
-    this.reconnecting = false;
     this.reconnectAttempt = 0;
     this.reconnectTimer = null;
+    this.connectSeq = 0;
+    this.wakeLock = null;
 
     this.relayWs = null;
     this.renderer = null;
     this.secretKey = null;
     this.sendSeq = 0;
     this.recvSeq = 0;
+    this.decryptFailStreak = 0;
     this.encrypted = false;
     this.lastHash = null;
     this.triedSameAccount = false;
@@ -264,9 +343,13 @@ class WebRemoteController {
     this.keepaliveTimer = null;
     this.codecFallbackTimer = null;
     this.codecFallbackStage = 0;
+    this.loginCompletedAt = 0;
+    this.lastRecvAt = 0;
+    this.lastFrameAt = 0;
+    this.lastRefreshAt = 0;
     this.lastDiagnostic = '';
     this.lastDelayMs = 0;
-    this.stats = { fps: 0, width: 0, height: 0, codec: '' };
+    this.stats = { fps: 0, width: 0, height: 0, codec: '', software: false };
 
     this.displays = [];
     this.currentDisplay = 0;
@@ -280,17 +363,32 @@ class WebRemoteController {
     this.pendingAvatar = null;
     this.devices = [];
     this.hubPollTimer = null;
-    this.mode = 'touch'; // 'touch' | 'trackpad'
+
+    const savedMode = readStorage('lr_mode', '');
+    this.mode = (savedMode === 'touch' || savedMode === 'trackpad')
+      ? savedMode
+      : (this.isMobile ? 'trackpad' : 'touch');
+    this.mousePodVisible = readStorage('lr_mouse_pod', this.isMobile ? '1' : '0') === '1';
+    this.shortcutsPinned = false;
+    this.directImeOpen = false;
+    this.hudHidden = false;
+    this._hudIdleTimer = null;
+    this.stickyMods = new Set();
+    this.dragLocked = false;
+
     this.scale = 1;
     this.offsetX = 0;
     this.offsetY = 0;
     this.fitMode = true;
-    this.cursorX = 0;
-    this.cursorY = 0;
+    this.cursorX = 960;
+    this.cursorY = 540;
+    this.cursorVisible = this.mode === 'trackpad';
+    this.lastLocalMoveSentAt = 0;
+
     this.isComposing = false;
     this.activePointers = new Map();
-    this.lastPinchDist = 0;
-    this.lastTwoMid = null;
+    this.pinchStart = null;
+    this.wasMultiTouch = false;
     this.twoFingerMoved = false;
     this.longPressTimer = null;
     this.longPressFired = false;
@@ -300,11 +398,18 @@ class WebRemoteController {
     this.lastTapTime = 0;
     this.lastTapPos = null;
     this.lastTrackpadPos = null;
+    this.panStartPos = null;
 
     this._init();
   }
 
   async _init() {
+    els.qualitySelect.value = String(this.quality);
+    els.fpsSelect.value = String(this.fps);
+    this._syncModeUI();
+    this._syncQualityUI();
+    this._syncMousePodUI();
+
     const params = new URLSearchParams(location.search);
     const idParam = (params.get('id') || '').replace(/\s+/g, '');
     if (idParam) els.peerId.value = idParam;
@@ -316,16 +421,15 @@ class WebRemoteController {
       setConnectStatus('当前浏览器内核较旧，不支持 WebCodecs 高清解码。请使用 iOS 16.4+ Safari、鸿蒙 NEXT 系统浏览器、新版 Edge/Chrome。', true);
     } else {
       const list = ['h264', 'vp9', 'vp8'].filter((k) => this.codecSupport[k]).map((k) => k.toUpperCase());
-      els.codecBadge.textContent = list.length ? `硬件解码: ${list.join('/')}` : '无可用解码器';
+      els.codecBadge.textContent = list.length ? `解码就绪: ${list.join('/')}` : '无可用解码器';
       if (!list.length) els.codecBadge.classList.add('warn');
     }
 
     this._bindUI();
     this._bindViewportEvents();
     this._bindKeyboardEvents();
-    window.addEventListener('resize', () => {
-      if (this.fitMode) this._applyFitTransform();
-    });
+    this._bindLifecycleEvents();
+    this._syncVisualViewport();
 
     await this._loadHubSession();
     this.hubPollTimer = setInterval(() => {
@@ -337,6 +441,220 @@ class WebRemoteController {
     if (idParam && params.get('auto') === '1' && this.codecSupport.webcodecs) {
       this.startConnect(idParam, '');
     }
+  }
+
+  _syncModeUI() {
+    els.btnModeLabel.textContent = this.mode === 'trackpad' ? '鼠' : '触';
+    els.btnMode.classList.add('active');
+    if (this.mode === 'trackpad') {
+      this.cursorVisible = true;
+    }
+    this._updateCursorVisual();
+  }
+
+  _syncQualityUI() {
+    els.moreMenu.querySelectorAll('[data-quality]').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.quality) === this.quality);
+    });
+  }
+
+  _syncMousePodUI() {
+    const show = this.loggedIn && this.mousePodVisible && !this.hudHidden;
+    els.mousePod.hidden = !show;
+    els.btnMousePod?.classList.toggle('active', this.mousePodVisible);
+    if (show) this._restoreMousePodPosition();
+  }
+
+  _restoreMousePodPosition() {
+    const raw = readStorage('lr_mouse_pod_pos', '');
+    if (!raw) {
+      els.mousePod.style.left = '';
+      els.mousePod.style.top = '';
+      els.mousePod.style.right = '';
+      els.mousePod.style.bottom = '';
+      return;
+    }
+    try {
+      const pos = JSON.parse(raw);
+      if (typeof pos?.rx === 'number' && typeof pos?.ry === 'number') {
+        const vw = els.sessionScreen.clientWidth || window.innerWidth;
+        const vh = els.sessionScreen.clientHeight || window.innerHeight;
+        const pw = els.mousePod.offsetWidth || 78;
+        const ph = els.mousePod.offsetHeight || 128;
+        const left = Math.max(6, Math.min(vw - pw - 6, pos.rx * vw));
+        const top = Math.max(40, Math.min(vh - ph - 8, pos.ry * vh));
+        els.mousePod.style.right = 'auto';
+        els.mousePod.style.bottom = 'auto';
+        els.mousePod.style.left = `${Math.round(left)}px`;
+        els.mousePod.style.top = `${Math.round(top)}px`;
+      }
+    } catch (_) {}
+  }
+
+  _wakeHud() {
+    els.sessionScreen.classList.remove('hud-idle');
+    clearTimeout(this._hudIdleTimer);
+    this._hudIdleTimer = setTimeout(() => {
+      if (
+        this.loggedIn &&
+        els.moreMenu.hidden &&
+        !this.directImeOpen &&
+        els.imeBar.hidden &&
+        !this.dragLocked &&
+        !this.shortcutsPinned
+      ) {
+        els.sessionScreen.classList.add('hud-idle');
+      }
+    }, 4500);
+  }
+
+  _setMoreMenuOpen(open) {
+    els.moreMenu.hidden = !open;
+    els.btnMore.setAttribute('aria-expanded', open ? 'true' : 'false');
+    els.btnMore.classList.toggle('active', open);
+    if (open) {
+      this._syncQualityUI();
+      this._wakeHud();
+    }
+  }
+
+  _syncShortcutVisibility() {
+    const show = (this.shortcutsPinned || this.directImeOpen) && !this.hudHidden;
+    els.shortcutBar.hidden = !show;
+    els.btnImeDone.hidden = !this.directImeOpen;
+    els.btnShortcuts.classList.toggle('active', this.shortcutsPinned);
+  }
+
+  _seedDirectIme() {
+    els.directIme.value = IME_SENTINEL;
+    try { els.directIme.setSelectionRange(IME_SENTINEL.length, IME_SENTINEL.length); } catch (_) {}
+  }
+
+  _openDirectIme() {
+    this._setMoreMenuOpen(false);
+    this._closeDraftBar();
+    this.directImeOpen = true;
+    els.sessionScreen.classList.add('kb-open');
+    els.btnKeyboard.classList.add('active');
+    this._syncShortcutVisibility();
+    this._seedDirectIme();
+    // Synchronous focus inside user tap gesture is mandatory for iOS Safari soft keyboard.
+    els.directIme.focus({ preventScroll: true });
+    this._seedDirectIme();
+    this._wakeHud();
+    this._syncVisualViewport();
+  }
+
+  _closeDirectIme() {
+    this.directImeOpen = false;
+    this.isComposing = false;
+    els.sessionScreen.classList.remove('kb-open');
+    els.btnKeyboard.classList.remove('active');
+    if (document.activeElement === els.directIme) {
+      els.directIme.blur();
+    }
+    this._syncShortcutVisibility();
+    this._syncVisualViewport();
+  }
+
+  _closeDraftBar() {
+    if (document.activeElement === els.imeInput) {
+      els.imeInput.blur();
+    }
+    els.imeBar.hidden = true;
+    els.btnDraftIme?.classList.remove('active');
+    this._syncVisualViewport();
+  }
+
+  _syncVisualViewport() {
+    const vv = window.visualViewport;
+    const h = vv ? Math.round(vv.height) : window.innerHeight;
+    const t = vv ? Math.round(vv.offsetTop) : 0;
+    const kbOpen = vv ? (window.innerHeight - vv.height > 120) : false;
+    els.sessionScreen.style.setProperty('--vv-height', `${h}px`);
+    els.sessionScreen.style.setProperty('--vv-top', `${t}px`);
+    els.sessionScreen.style.setProperty('--kb-safe-bottom', kbOpen ? '0px' : 'var(--safe-bottom)');
+    if (this.loggedIn) {
+      if (this.fitMode) this._applyFitTransform();
+      else this._clampAndApplyTransform();
+      if (!els.mousePod.hidden) this._restoreMousePodPosition();
+    }
+  }
+
+  _bindLifecycleEvents() {
+    window.addEventListener('resize', () => this._syncVisualViewport());
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => this._syncVisualViewport());
+      window.visualViewport.addEventListener('scroll', () => this._syncVisualViewport());
+    }
+
+    // Block iOS Safari native pinch-zoom across the whole session screen
+    for (const evtName of ['gesturestart', 'gesturechange', 'gestureend']) {
+      els.sessionScreen.addEventListener(evtName, (e) => {
+        e.preventDefault();
+      }, { passive: false });
+    }
+
+    // Resume gracefully when iOS Safari returns from background / lock screen
+    const onForeground = () => {
+      if (this.userDisconnected || els.sessionScreen.hidden || !this.peerId) return;
+      const wsOpen = this.relayWs && this.relayWs.readyState === WebSocket.OPEN;
+      const silentMs = Date.now() - (this.lastRecvAt || 0);
+      if (!wsOpen || !this.loggedIn || silentMs > 5000) {
+        this.reconnectAttempt = 0;
+        this._showOverlay('恢复连接中…', true);
+        this.startConnect(this.peerId, this.password);
+      } else {
+        this.renderer?.forceRecover();
+        this.sendProto(encodeMiscRefreshVideo());
+        this.lastRefreshAt = Date.now();
+        this._acquireWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') onForeground();
+    });
+    window.addEventListener('pageshow', (e) => {
+      if (e.persisted) onForeground();
+    });
+    window.addEventListener('online', () => {
+      if (!this.userDisconnected && !els.sessionScreen.hidden && this.peerId) {
+        toast('网络已恢复，正在重连…');
+        this.reconnectAttempt = 0;
+        this.startConnect(this.peerId, this.password);
+      }
+    });
+    window.addEventListener('offline', () => {
+      if (!els.sessionScreen.hidden) {
+        this._showOverlay('网络已断开，等待恢复…', true);
+      }
+    });
+  }
+
+  async _acquireWakeLock() {
+    try {
+      if ('wakeLock' in navigator && document.visibilityState === 'visible') {
+        this.wakeLock = await navigator.wakeLock.request('screen');
+      }
+    } catch (_) {}
+  }
+
+  _releaseWakeLock() {
+    if (this.wakeLock) {
+      try { this.wakeLock.release(); } catch (_) {}
+      this.wakeLock = null;
+    }
+  }
+
+  _showOverlay(text, showActions = false) {
+    els.overlayText.textContent = text;
+    els.overlayActions.hidden = !showActions;
+    els.overlay.hidden = false;
+  }
+
+  _hideOverlay() {
+    els.overlay.hidden = true;
+    els.overlayActions.hidden = true;
   }
 
   _bindUI() {
@@ -352,49 +670,299 @@ class WebRemoteController {
         setConnectStatus('不能连接本机，以免出现无限嵌套画面', true);
         return;
       }
-      this.quality = Number(els.qualitySelect.value) || ImageQuality.Best;
-      this.fps = Number(els.fpsSelect.value) || 30;
+      this.quality = Number(els.qualitySelect.value) || this.quality;
+      this.fps = Number(els.fpsSelect.value) === 60 ? 60 : 30;
+      writeStorage('lr_quality', this.quality);
+      writeStorage('lr_fps', this.fps);
       this.startConnect(id, els.peerPassword.value);
     });
 
+    els.qualitySelect.addEventListener('change', () => {
+      this.quality = Number(els.qualitySelect.value) || ImageQuality.Balanced;
+      writeStorage('lr_quality', this.quality);
+    });
+    els.fpsSelect.addEventListener('change', () => {
+      this.fps = Number(els.fpsSelect.value) === 60 ? 60 : 30;
+      writeStorage('lr_fps', this.fps);
+    });
+
+    // Wake auto-dimmed HUD on any interaction inside session screen
+    els.sessionScreen.addEventListener('pointerdown', (e) => {
+      this._wakeHud();
+      if (!els.moreMenu.hidden && !e.target.closest('#more-menu') && !e.target.closest('#btn-more') && !e.target.closest('#tb-stat')) {
+        this._setMoreMenuOpen(false);
+      }
+    }, { passive: true });
+
+    // Restore / hide HUD
     els.tbToggle.addEventListener('click', () => {
-      const hidden = !els.toolbar.hidden;
-      els.toolbar.hidden = hidden;
-      els.shortcutBar.hidden = hidden || !els.btnShortcuts.classList.contains('active');
+      this.hudHidden = false;
+      els.tbToggle.hidden = true;
+      els.toolbar.hidden = false;
+      els.bottomDock.hidden = false;
+      this._syncMousePodUI();
+      this._syncShortcutVisibility();
+      this._wakeHud();
+    });
+    els.btnHideHud.addEventListener('click', () => {
+      this._setMoreMenuOpen(false);
+      this.hudHidden = true;
+      els.toolbar.hidden = true;
+      els.bottomDock.hidden = true;
+      els.tbToggle.hidden = false;
+      this._syncMousePodUI();
+      toast('已隐藏界面，点右上角 ⋯ 恢复', 1600);
+    });
+
+    // Status pill & More popover toggle
+    els.tbStat.addEventListener('click', () => this._setMoreMenuOpen(els.moreMenu.hidden));
+    els.btnMore.addEventListener('click', () => this._setMoreMenuOpen(els.moreMenu.hidden));
+
+    els.btnOverlayReconnect.addEventListener('click', () => {
+      if (!this.peerId) return;
+      this.reconnectAttempt = 0;
+      this._showOverlay('正在重新连接…', false);
+      this.startConnect(this.peerId, this.password);
+    });
+    els.btnOverlayBack.addEventListener('click', () => {
+      this.disconnect(true);
+      if (this.user) this._loadHubDevices(true);
     });
 
     els.btnMode.addEventListener('click', () => {
-      this.mode = this.mode === 'touch' ? 'trackpad' : 'touch';
-      els.btnMode.textContent = this.mode === 'touch' ? '触控' : '鼠标板';
-      els.btnMode.classList.toggle('active', true);
-      toast(this.mode === 'touch' ? '已切换：直接触控模式' : '已切换：虚拟鼠标板模式');
+      this.mode = this.mode === 'trackpad' ? 'touch' : 'trackpad';
+      writeStorage('lr_mode', this.mode);
+      this._syncModeUI();
+      toast(this.mode === 'trackpad'
+        ? '鼠标板：单指移光标，轻点左键'
+        : '触控：轻点直达，缩放后可拖动');
     });
 
+    // Direct-to-PC soft keyboard (no intermediate platform input box!)
     els.btnKeyboard.addEventListener('click', () => {
-      els.imeInput.focus();
-      toast('键盘已就绪（支持中文输入）');
+      if (this.directImeOpen) {
+        this._closeDirectIme();
+      } else {
+        this._openDirectIme();
+      }
     });
+    els.btnImeDone.addEventListener('click', () => this._closeDirectIme());
+
+    // Optional Draft IME box (inside More menu, fallback for exotic IMEs)
+    els.btnDraftIme.addEventListener('click', () => {
+      this._setMoreMenuOpen(false);
+      this._closeDirectIme();
+      els.imeBar.hidden = false;
+      els.btnDraftIme.classList.add('active');
+      els.imeInput.focus({ preventScroll: true });
+      this._syncVisualViewport();
+    });
+    els.imeBar.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = els.imeInput.value;
+      if (text) {
+        this._sendText(text);
+        els.imeInput.value = '';
+        toast(`已发送：${text.slice(0, 12)}${text.length > 12 ? '…' : ''}`, 1000);
+      } else {
+        this.sendProto(encodeKeyEvent({ press: true, controlKey: ControlKey.Return }));
+        toast('已发送回车', 800);
+      }
+      els.imeInput.focus({ preventScroll: true });
+    });
+    els.imeCloseBtn.addEventListener('click', () => this._closeDraftBar());
 
     els.btnShortcuts.addEventListener('click', () => {
-      const show = els.shortcutBar.hidden;
-      els.shortcutBar.hidden = !show;
-      els.btnShortcuts.classList.toggle('active', show);
+      this.shortcutsPinned = !this.shortcutsPinned;
+      this._setMoreMenuOpen(false);
+      this._syncShortcutVisibility();
     });
 
+    els.btnMousePod.addEventListener('click', () => {
+      this.mousePodVisible = !this.mousePodVisible;
+      writeStorage('lr_mouse_pod', this.mousePodVisible ? '1' : '0');
+      this._syncMousePodUI();
+      this._setMoreMenuOpen(false);
+      toast(this.mousePodVisible ? '已显示虚拟鼠标' : '已隐藏虚拟鼠标', 1000);
+    });
+
+    // Zoom & cursor controls (100% = full-screen fit!)
     els.btnFit.addEventListener('click', () => {
-      this.fitMode = !this.fitMode;
       if (this.fitMode) {
-        this._applyFitTransform();
-        els.btnFit.textContent = '适应';
-        toast('适应窗口');
+        const target = Math.min(this._maxScale(), this._fitScale() * 2.2);
+        const vp = this._cursorScreenPos();
+        const rect = els.viewport.getBoundingClientRect();
+        this._zoomAround(target, rect.left + vp.sx, rect.top + vp.sy);
       } else {
-        this.scale = 1;
-        this.offsetX = Math.max(0, (els.viewport.clientWidth - this.displayWidth) / 2);
-        this.offsetY = Math.max(0, (els.viewport.clientHeight - this.displayHeight) / 2);
-        this._applyTransform();
-        els.btnFit.textContent = '原始';
-        toast('原始 1:1 比例');
+        this.fitMode = true;
+        this._applyFitTransform();
       }
+    });
+    els.btnZoomIn.addEventListener('click', () => {
+      const rect = els.viewport.getBoundingClientRect();
+      this._zoomAround(this.scale * 1.35, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    });
+    els.btnZoomOut.addEventListener('click', () => {
+      const rect = els.viewport.getBoundingClientRect();
+      this._zoomAround(this.scale / 1.35, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    });
+    els.btnCenterCursor.addEventListener('click', () => {
+      this._setMoreMenuOpen(false);
+      this._centerOnCursor();
+    });
+
+    // Quality segmented selector inside More menu
+    els.moreMenu.querySelectorAll('[data-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const q = Number(btn.dataset.quality);
+        if (!QUALITY_ORDER.includes(q)) return;
+        this.quality = q;
+        writeStorage('lr_quality', q);
+        els.qualitySelect.value = String(q);
+        this._syncQualityUI();
+        this._sendOptionUpdate();
+        toast(`画质：${QUALITY_LABELS[q]}`, 1000);
+      });
+    });
+
+    // Miniature Mouse Pod: Left / Right tactile halves
+    const flashBtn = (el) => {
+      el.classList.add('flash');
+      clearTimeout(el._ft);
+      el._ft = setTimeout(() => el.classList.remove('flash'), 140);
+    };
+    els.btnLeftClick.addEventListener('click', () => {
+      flashBtn(els.btnLeftClick);
+      if (this.dragLocked) {
+        this._setDragLock(false);
+        return;
+      }
+      const rx = Math.round(this.cursorX);
+      const ry = Math.round(this.cursorY);
+      this.sendMouse(MOUSE_TYPE.DOWN, MOUSE_BUTTON.LEFT, rx, ry);
+      this.sendMouse(MOUSE_TYPE.UP, MOUSE_BUTTON.LEFT, rx, ry);
+      const pos = this._cursorScreenPos();
+      this._showRipple(pos.sx, pos.sy, 'left');
+    });
+    els.btnRightClick.addEventListener('click', () => {
+      flashBtn(els.btnRightClick);
+      const rx = Math.round(this.cursorX);
+      const ry = Math.round(this.cursorY);
+      this.sendMouse(MOUSE_TYPE.DOWN, MOUSE_BUTTON.RIGHT, rx, ry);
+      this.sendMouse(MOUSE_TYPE.UP, MOUSE_BUTTON.RIGHT, rx, ry);
+      const pos = this._cursorScreenPos();
+      this._showRipple(pos.sx, pos.sy, 'right');
+      toast('右键', 650);
+    });
+    els.btnDragLock.addEventListener('click', () => this._setDragLock(!this.dragLocked));
+
+    // Scroll wheel: tap ▲/▼ OR slide finger up/down smoothly across the wheel slot!
+    let wheelDrag = null;
+    els.mouseWheel.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { els.mouseWheel.setPointerCapture?.(e.pointerId); } catch (_) {}
+      wheelDrag = {
+        pointerId: e.pointerId,
+        startY: e.clientY,
+        lastY: e.clientY,
+        accum: 0,
+        moved: false,
+        target: e.target,
+      };
+      els.mouseWheel.classList.add('is-scrolling');
+    });
+    els.mouseWheel.addEventListener('pointermove', (e) => {
+      if (!wheelDrag || wheelDrag.pointerId !== e.pointerId) return;
+      e.preventDefault();
+      const dy = e.clientY - wheelDrag.lastY;
+      wheelDrag.lastY = e.clientY;
+      if (Math.abs(e.clientY - wheelDrag.startY) >= 6) wheelDrag.moved = true;
+      if (wheelDrag.moved) {
+        wheelDrag.accum += dy;
+        while (Math.abs(wheelDrag.accum) >= 14) {
+          // Slide finger down toward user -> scroll page down (-1), slide up -> scroll up (+1)
+          const step = wheelDrag.accum > 0 ? -1 : 1;
+          this.sendMouse(MOUSE_TYPE.WHEEL, 0, 0, step);
+          wheelDrag.accum += wheelDrag.accum > 0 ? -14 : 14;
+        }
+      }
+    });
+    const endWheel = (e) => {
+      if (!wheelDrag || wheelDrag.pointerId !== e.pointerId) return;
+      const w = wheelDrag;
+      wheelDrag = null;
+      els.mouseWheel.classList.remove('is-scrolling');
+      if (!w.moved && e.type !== 'pointercancel') {
+        if (w.target.closest('#btn-scroll-up')) {
+          this.sendMouse(MOUSE_TYPE.WHEEL, 0, 0, 2);
+        } else if (w.target.closest('#btn-scroll-down')) {
+          this.sendMouse(MOUSE_TYPE.WHEEL, 0, 0, -2);
+        }
+      }
+    };
+    els.mouseWheel.addEventListener('pointerup', endWheel);
+    els.mouseWheel.addEventListener('pointercancel', endWheel);
+
+    // Prevent double wheel dispatch on native button click (wheel pointerup already handled it)
+    els.btnScrollUp.addEventListener('click', (e) => {
+      if (e.detail === 0) this.sendMouse(MOUSE_TYPE.WHEEL, 0, 0, 2);
+    });
+    els.btnScrollDown.addEventListener('click', (e) => {
+      if (e.detail === 0) this.sendMouse(MOUSE_TYPE.WHEEL, 0, 0, -2);
+    });
+
+    // Draggable mouse pod handle (double-tap resets to bottom-right)
+    let podDrag = null;
+    els.mousePodHandle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { els.mousePodHandle.setPointerCapture?.(e.pointerId); } catch (_) {}
+      const rect = els.mousePod.getBoundingClientRect();
+      const sRect = els.sessionScreen.getBoundingClientRect();
+      podDrag = {
+        pointerId: e.pointerId,
+        dx: e.clientX - rect.left,
+        dy: e.clientY - rect.top,
+        sRect,
+        pw: rect.width,
+        ph: rect.height,
+        moved: false,
+      };
+    });
+    els.mousePodHandle.addEventListener('pointermove', (e) => {
+      if (!podDrag || podDrag.pointerId !== e.pointerId) return;
+      e.preventDefault();
+      podDrag.moved = true;
+      const vw = podDrag.sRect.width || window.innerWidth;
+      const vh = podDrag.sRect.height || window.innerHeight;
+      const left = Math.max(6, Math.min(vw - podDrag.pw - 6, e.clientX - podDrag.sRect.left - podDrag.dx));
+      const top = Math.max(40, Math.min(vh - podDrag.ph - 8, e.clientY - podDrag.sRect.top - podDrag.dy));
+      els.mousePod.style.right = 'auto';
+      els.mousePod.style.bottom = 'auto';
+      els.mousePod.style.left = `${Math.round(left)}px`;
+      els.mousePod.style.top = `${Math.round(top)}px`;
+      podDrag.lastLeft = left;
+      podDrag.lastTop = top;
+    });
+    const endPodDrag = (e) => {
+      if (!podDrag || podDrag.pointerId !== e.pointerId) return;
+      if (podDrag.moved && typeof podDrag.lastLeft === 'number') {
+        const vw = podDrag.sRect.width || window.innerWidth;
+        const vh = podDrag.sRect.height || window.innerHeight;
+        writeStorage('lr_mouse_pod_pos', JSON.stringify({
+          rx: +(podDrag.lastLeft / vw).toFixed(4),
+          ry: +(podDrag.lastTop / vh).toFixed(4),
+        }));
+      }
+      podDrag = null;
+    };
+    els.mousePodHandle.addEventListener('pointerup', endPodDrag);
+    els.mousePodHandle.addEventListener('pointercancel', endPodDrag);
+    els.mousePodHandle.addEventListener('dblclick', () => {
+      try { localStorage.removeItem('lr_mouse_pod_pos'); } catch (_) {}
+      this._restoreMousePodPosition();
+      toast('鼠标器已复位', 900);
     });
 
     els.btnDisplay.addEventListener('click', () => {
@@ -406,21 +974,18 @@ class WebRemoteController {
       this.displayOriginY = d.y || 0;
       this.displayWidth = d.width || this.displayWidth;
       this.displayHeight = d.height || this.displayHeight;
+      this.cursorX = this.displayOriginX + this.displayWidth / 2;
+      this.cursorY = this.displayOriginY + this.displayHeight / 2;
       els.btnDisplay.textContent = `屏幕 ${next + 1}`;
       this.sendProto(encodeMiscSwitchDisplay(next, d.width, d.height));
       this.renderer?.reset();
+      if (this.fitMode) this._applyFitTransform();
+      else this._clampAndApplyTransform();
       toast(`已切换到屏幕 ${next + 1}`);
     });
 
-    els.btnQuality.addEventListener('click', () => {
-      const idx = QUALITY_ORDER.indexOf(this.quality);
-      this.quality = QUALITY_ORDER[(idx + 1) % QUALITY_ORDER.length];
-      els.btnQuality.textContent = QUALITY_LABELS[this.quality];
-      this._sendOptionUpdate();
-      toast(`画质已切换：${QUALITY_LABELS[this.quality]}`);
-    });
-
     els.btnClipboard.addEventListener('click', () => {
+      this._setMoreMenuOpen(false);
       els.clipboardDialog.showModal();
       els.clipboardText.focus();
     });
@@ -435,22 +1000,25 @@ class WebRemoteController {
     });
 
     els.btnFullscreen.addEventListener('click', () => {
+      this._setMoreMenuOpen(false);
       if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen?.().catch(() => {});
+        document.documentElement.requestFullscreen?.().catch(() => {
+          toast('iPhone 可点分享→添加到主屏幕全屏使用', 2600);
+        });
       } else {
         document.exitFullscreen?.().catch(() => {});
       }
     });
 
     els.btnRefresh.addEventListener('click', () => {
+      this._setMoreMenuOpen(false);
+      this.renderer?.forceRecover();
       this.sendProto(encodeMiscRefreshVideo());
-      this.renderer?.reset();
-      toast('已请求刷新高清画面');
+      this.lastRefreshAt = Date.now();
+      toast('已请求刷新画面');
     });
 
-    els.btnDisconnect.addEventListener('click', () => {
-      this.disconnect(true);
-    });
+    els.btnDisconnect.addEventListener('click', () => this.disconnect(true));
     els.btnBack.addEventListener('click', () => {
       this.disconnect(true);
       if (this.user) this._loadHubDevices(true);
@@ -548,7 +1116,7 @@ class WebRemoteController {
       btn.addEventListener('click', () => document.getElementById(btn.dataset.closeDialog)?.close());
     });
 
-    // Auth modal tabs (login / register / reset)
+    // Auth modal tabs
     document.querySelectorAll('[data-auth-tab]').forEach((tab) => {
       tab.addEventListener('click', () => {
         const target = tab.dataset.authTab;
@@ -557,7 +1125,7 @@ class WebRemoteController {
       });
     });
 
-    // Profile modal tabs (info / security / sessions)
+    // Profile modal tabs
     document.querySelectorAll('[data-profile-tab]').forEach((tab) => {
       tab.addEventListener('click', () => {
         const target = tab.dataset.profileTab;
@@ -700,24 +1268,50 @@ class WebRemoteController {
     els.hubRefreshBtn.addEventListener('click', () => this._loadHubDevices(false));
     els.hubSearch.addEventListener('input', () => this._renderHub());
 
+    // Keep iOS soft keyboard open when tapping shortcut chips
+    els.shortcutBar.addEventListener('pointerdown', (e) => {
+      const btn = e.target.closest('button');
+      if (btn && btn !== els.btnImeDone && this.directImeOpen) {
+        e.preventDefault();
+      }
+    });
+    // Shortcut bar with sticky modifiers + fixed chr-based hotkeys
     els.shortcutBar.addEventListener('click', (e) => {
       const btn = e.target.closest('button');
-      if (!btn) return;
+      if (!btn || btn === els.btnImeDone) return;
+      const mod = btn.dataset.mod;
+      if (mod) {
+        if (this.stickyMods.has(mod)) {
+          this.stickyMods.delete(mod);
+          btn.classList.remove('active');
+        } else {
+          this.stickyMods.add(mod);
+          btn.classList.add('active');
+        }
+        return;
+      }
       const key = btn.dataset.key;
       const combo = btn.dataset.combo;
+      const mods = this._consumeStickyModifiers();
       if (key) {
-        const ck = key === 'Esc' ? ControlKey.Escape : key === 'Win' ? ControlKey.Meta : ControlKey[key];
+        const ck = key === 'Esc' ? ControlKey.Escape
+          : key === 'Win' ? ControlKey.Meta
+          : ControlKey[key];
         if (ck) {
-          this.sendProto(encodeKeyEvent({ press: true, controlKey: ck }));
-          toast(`已发送 ${btn.textContent}`);
+          this.sendProto(encodeKeyEvent({ press: true, controlKey: ck, modifiers: mods }));
+          toast(`已发送 ${btn.textContent}`, 900);
         }
       } else if (combo === 'Alt+Tab') {
         this.sendProto(encodeKeyEvent({ press: true, controlKey: ControlKey.Tab, modifiers: [ControlKey.Alt] }));
-        toast('已发送 Alt+Tab');
+        toast('已发送 Alt+Tab', 900);
+      } else if (combo === 'Alt+F4') {
+        this.sendProto(encodeKeyEvent({ press: true, controlKey: ControlKey.F4, modifiers: [ControlKey.Alt] }));
+        toast('已发送 Alt+F4', 900);
       } else if (combo && combo.startsWith('Ctrl+')) {
+        // Must use chr (field 4) so Windows triggers real Ctrl+key shortcut instead of KEYEVENTF_UNICODE.
         const ch = combo.slice(5).toLowerCase();
-        this.sendProto(encodeKeyEvent({ press: true, unicode: ch.charCodeAt(0), modifiers: [ControlKey.Control] }));
-        toast(`已发送 ${combo}`);
+        this.sendProto(encodeKeyEvent({ press: true, chr: ch.charCodeAt(0), modifiers: [ControlKey.Control] }));
+        toast(`已发送 ${combo}`, 900);
       }
     });
 
@@ -739,17 +1333,49 @@ class WebRemoteController {
     });
   }
 
+  _consumeStickyModifiers() {
+    const out = [];
+    for (const m of this.stickyMods) {
+      if (ControlKey[m]) out.push(ControlKey[m]);
+    }
+    this.stickyMods.clear();
+    els.shortcutBar.querySelectorAll('.key-mod.active').forEach((b) => b.classList.remove('active'));
+    return out;
+  }
+
+  _setDragLock(locked) {
+    if (this.dragLocked === locked) return;
+    this.dragLocked = locked;
+    els.btnDragLock.classList.toggle('active', locked);
+    const rx = Math.round(this.cursorX);
+    const ry = Math.round(this.cursorY);
+    if (locked) {
+      this.sendMouse(MOUSE_TYPE.DOWN, MOUSE_BUTTON.LEFT, rx, ry);
+      toast('拖选已按住，移动鼠标即可拖动，再点松开', 1800);
+    } else {
+      this.sendMouse(MOUSE_TYPE.UP, MOUSE_BUTTON.LEFT, rx, ry);
+      toast('已松开拖选', 900);
+    }
+  }
+
   _bindViewportEvents() {
     const vp = els.viewport;
     vp.addEventListener('contextmenu', (e) => e.preventDefault());
+    vp.addEventListener('dblclick', (e) => e.preventDefault());
+    // Prevent iOS Safari native double-tap zoom, pull-to-refresh, and rubber-banding
+    vp.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+    vp.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
 
     vp.addEventListener('wheel', (e) => {
       e.preventDefault();
+      if (!this.loggedIn) return;
       const { rx, ry } = this._clientToRemote(e.clientX, e.clientY);
-      const deltaY = Math.round(-e.deltaY);
-      const deltaX = Math.round(-e.deltaX);
-      if (deltaY !== 0 || deltaX !== 0) {
-        this.sendMouse(MOUSE_TYPE.WHEEL, 0, Math.sign(deltaX) * 120 || 0, Math.sign(deltaY) * 120 || 0);
+      this._setCursorPos(rx, ry, false);
+      const stepY = e.deltaY === 0 ? 0 : (e.deltaY > 0 ? -1 : 1);
+      const stepX = e.deltaX === 0 ? 0 : (e.deltaX > 0 ? -1 : 1);
+      // Note: Windows input_service multiplies MOUSE_TYPE_WHEEL delta by WHEEL_DELTA (120).
+      if (stepY !== 0 || stepX !== 0) {
+        this.sendMouse(MOUSE_TYPE.WHEEL, 0, stepX, stepY);
       } else {
         this.sendMouse(MOUSE_TYPE.MOVE, 0, rx, ry);
       }
@@ -757,45 +1383,65 @@ class WebRemoteController {
 
     vp.addEventListener('pointerdown', (e) => {
       if (!this.loggedIn) return;
-      if (e.target.closest('.toolbar, .shortcut-bar, .tb-toggle')) return;
-      vp.setPointerCapture?.(e.pointerId);
-      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { vp.setPointerCapture?.(e.pointerId); } catch (_) {}
 
-      // Right-click / middle-click on desktop mouse
+      // Desktop mouse
       if (e.pointerType === 'mouse') {
         const { rx, ry } = this._clientToRemote(e.clientX, e.clientY);
+        this._setCursorPos(rx, ry, true);
         const btn = e.button === 2 ? MOUSE_BUTTON.RIGHT : e.button === 1 ? MOUSE_BUTTON.WHEEL : MOUSE_BUTTON.LEFT;
         this.sendMouse(MOUSE_TYPE.DOWN, btn, rx, ry);
         this.mouseDownSent = true;
         return;
       }
 
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
       if (this.activePointers.size === 2) {
         clearTimeout(this.longPressTimer);
         this.longPressTimer = null;
-        this.lastPinchDist = this._pinchDist();
-        this.lastTwoMid = this._pinchMid();
+        this.wasMultiTouch = true;
         this.twoFingerMoved = false;
+        const dist = this._pinchDist();
+        const mid = this._pinchMid();
+        this.pinchStart = {
+          dist: Math.max(10, dist),
+          mid,
+          scale: this.scale,
+          offsetX: this.offsetX,
+          offsetY: this.offsetY,
+          lastMidY: mid.y,
+          lastMidX: mid.x,
+          scrollAccumY: 0,
+          scrollAccumX: 0,
+          isPinching: false,
+          isScrolling: false,
+        };
         return;
       }
 
       if (this.activePointers.size === 1) {
+        this.wasMultiTouch = false;
         this.pointerStartPos = { x: e.clientX, y: e.clientY };
         this.lastTrackpadPos = { x: e.clientX, y: e.clientY };
+        this.panStartPos = { x: e.clientX, y: e.clientY, offsetX: this.offsetX, offsetY: this.offsetY };
         this.pointerMoved = false;
         this.longPressFired = false;
 
-        if (this.mode === 'touch') {
-          const { rx, ry } = this._clientToRemote(e.clientX, e.clientY);
-          this.longPressTimer = setTimeout(() => {
-            if (!this.pointerMoved && this.activePointers.size === 1) {
-              this.longPressFired = true;
-              this.sendMouse(MOUSE_TYPE.DOWN, MOUSE_BUTTON.RIGHT, rx, ry);
-              this.sendMouse(MOUSE_TYPE.UP, MOUSE_BUTTON.RIGHT, rx, ry);
-              toast('右键点击', 800);
-            }
-          }, 520);
-        }
+        this.longPressTimer = setTimeout(() => {
+          if (!this.pointerMoved && !this.wasMultiTouch && this.activePointers.size === 1) {
+            this.longPressFired = true;
+            const target = this.mode === 'trackpad'
+              ? { rx: Math.round(this.cursorX), ry: Math.round(this.cursorY) }
+              : this._clientToRemote(e.clientX, e.clientY);
+            this._setCursorPos(target.rx, target.ry, true);
+            this.sendMouse(MOUSE_TYPE.DOWN, MOUSE_BUTTON.RIGHT, target.rx, target.ry);
+            this.sendMouse(MOUSE_TYPE.UP, MOUSE_BUTTON.RIGHT, target.rx, target.ry);
+            const sp = this._cursorScreenPos();
+            this._showRipple(sp.sx, sp.sy, 'right');
+            toast('右键点击', 800);
+          }
+        }, 520);
       }
     });
 
@@ -803,42 +1449,66 @@ class WebRemoteController {
       if (!this.loggedIn) return;
       if (e.pointerType === 'mouse') {
         const { rx, ry } = this._clientToRemote(e.clientX, e.clientY);
+        this._setCursorPos(rx, ry, true);
         this.sendMouse(MOUSE_TYPE.MOVE, 0, rx, ry);
         return;
       }
       if (!this.activePointers.has(e.pointerId)) return;
       this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-      if (this.activePointers.size === 2) {
-        const dist = this._pinchDist();
+      if (this.activePointers.size === 2 && this.pinchStart) {
+        const dist = Math.max(10, this._pinchDist());
         const mid = this._pinchMid();
-        if (this.lastTwoMid) {
-          const dx = mid.x - this.lastTwoMid.x;
-          const dy = mid.y - this.lastTwoMid.y;
-          if (Math.hypot(dx, dy) > 4) this.twoFingerMoved = true;
+        const ps = this.pinchStart;
+        const moveFromStart = Math.hypot(mid.x - ps.mid.x, mid.y - ps.mid.y);
+        const ratio = dist / ps.dist;
+        if (moveFromStart > 8 || Math.abs(ratio - 1) > 0.04) {
+          this.twoFingerMoved = true;
+        }
 
-          // Pinch zoom
-          if (this.lastPinchDist > 10 && Math.abs(dist - this.lastPinchDist) > 4) {
+        if (!ps.isScrolling && (ps.isPinching || Math.abs(ratio - 1) > 0.045)) {
+          ps.isPinching = true;
+          const rect = vp.getBoundingClientRect();
+          const minS = this._minScale();
+          const maxS = this._maxScale();
+          const targetScale = Math.max(minS, Math.min(maxS, ps.scale * ratio));
+          if (targetScale <= minS * 1.03) {
+            this.fitMode = true;
+            this._applyFitTransform();
+          } else {
             this.fitMode = false;
-            const factor = dist / this.lastPinchDist;
-            const newScale = Math.max(0.3, Math.min(4.0, this.scale * factor));
-            const ratio = newScale / this.scale;
-            this.offsetX = mid.x - (mid.x - this.offsetX) * ratio;
-            this.offsetY = mid.y - (mid.y - this.offsetY) * ratio;
-            this.scale = newScale;
-            this._applyTransform();
-            els.btnFit.textContent = '原始';
-          } else if (Math.abs(dy) > 10) {
-            // Two-finger vertical scroll
-            this.sendMouse(MOUSE_TYPE.WHEEL, 0, 0, dy > 0 ? 120 : -120);
+            const anchorX = ps.mid.x - rect.left;
+            const anchorY = ps.mid.y - rect.top;
+            const curX = mid.x - rect.left;
+            const curY = mid.y - rect.top;
+            const contentX = (anchorX - ps.offsetX) / ps.scale;
+            const contentY = (anchorY - ps.offsetY) / ps.scale;
+            this.scale = targetScale;
+            this.offsetX = curX - contentX * targetScale;
+            this.offsetY = curY - contentY * targetScale;
+            this._clampAndApplyTransform();
+          }
+        } else if (!ps.isPinching && moveFromStart > 16) {
+          ps.isScrolling = true;
+          ps.scrollAccumY += (mid.y - ps.lastMidY);
+          ps.scrollAccumX += (mid.x - ps.lastMidX);
+          while (Math.abs(ps.scrollAccumY) >= 28) {
+            const dir = ps.scrollAccumY > 0 ? 1 : -1;
+            this.sendMouse(MOUSE_TYPE.WHEEL, 0, 0, dir);
+            ps.scrollAccumY -= dir * 28;
+          }
+          while (Math.abs(ps.scrollAccumX) >= 36) {
+            const dir = ps.scrollAccumX > 0 ? 1 : -1;
+            this.sendMouse(MOUSE_TYPE.WHEEL, 0, dir, 0);
+            ps.scrollAccumX -= dir * 36;
           }
         }
-        this.lastPinchDist = dist;
-        this.lastTwoMid = mid;
+        ps.lastMidY = mid.y;
+        ps.lastMidX = mid.x;
         return;
       }
 
-      if (this.activePointers.size === 1 && this.pointerStartPos) {
+      if (this.activePointers.size === 1 && !this.wasMultiTouch && this.pointerStartPos) {
         const moved = Math.hypot(e.clientX - this.pointerStartPos.x, e.clientY - this.pointerStartPos.y);
         if (moved > 8) {
           this.pointerMoved = true;
@@ -846,29 +1516,30 @@ class WebRemoteController {
           this.longPressTimer = null;
         }
         if (this.mode === 'trackpad' && this.lastTrackpadPos) {
-          const dx = (e.clientX - this.lastTrackpadPos.x) * 1.6;
-          const dy = (e.clientY - this.lastTrackpadPos.y) * 1.6;
-          this.cursorX = Math.max(this.displayOriginX, Math.min(this.displayOriginX + this.displayWidth - 1, this.cursorX + dx));
-          this.cursorY = Math.max(this.displayOriginY, Math.min(this.displayOriginY + this.displayHeight - 1, this.cursorY + dy));
-          this.sendMouse(MOUSE_TYPE.MOVE, 0, Math.round(this.cursorX), Math.round(this.cursorY));
+          // Adaptive sensitivity scaled cleanly to current display vs viewport size
+          const gain = Math.max(1.3, Math.min(2.6, 0.55 / Math.max(0.08, this.scale)));
+          const dx = (e.clientX - this.lastTrackpadPos.x) * gain;
+          const dy = (e.clientY - this.lastTrackpadPos.y) * gain;
+          const nx = Math.max(this.displayOriginX, Math.min(this.displayOriginX + this.displayWidth - 1, this.cursorX + dx));
+          const ny = Math.max(this.displayOriginY, Math.min(this.displayOriginY + this.displayHeight - 1, this.cursorY + dy));
+          this._setCursorPos(nx, ny, true);
+          this.sendMouse(MOUSE_TYPE.MOVE, 0, Math.round(nx), Math.round(ny));
           this.lastTrackpadPos = { x: e.clientX, y: e.clientY };
         } else if (this.mode === 'touch' && this.pointerMoved) {
-          // If zoomed in, pan viewport; otherwise drag left mouse
-          if (this.scale > this._fitScale() * 1.05 && !this.mouseDownSent) {
-            const dx = e.clientX - this.lastTrackpadPos.x;
-            const dy = e.clientY - this.lastTrackpadPos.y;
-            this.offsetX += dx;
-            this.offsetY += dy;
-            this._applyTransform();
-            this.lastTrackpadPos = { x: e.clientX, y: e.clientY };
-          } else {
+          if (this.dragLocked) {
             const { rx, ry } = this._clientToRemote(e.clientX, e.clientY);
-            if (!this.mouseDownSent) {
-              this.sendMouse(MOUSE_TYPE.DOWN, MOUSE_BUTTON.LEFT, rx, ry);
-              this.mouseDownSent = true;
-            } else {
-              this.sendMouse(MOUSE_TYPE.MOVE, 0, rx, ry);
-            }
+            this._setCursorPos(rx, ry, true);
+            this.sendMouse(MOUSE_TYPE.MOVE, 0, rx, ry);
+          } else if (this.scale > this._minScale() * 1.04 && this.panStartPos) {
+            // Zoomed-in direct touch pan — never accidentally drags desktop icons!
+            this.offsetX = this.panStartPos.offsetX + (e.clientX - this.panStartPos.x);
+            this.offsetY = this.panStartPos.offsetY + (e.clientY - this.panStartPos.y);
+            this._clampAndApplyTransform();
+          } else {
+            // At fit scale in touch mode, dragging glides cursor cleanly for aiming!
+            const { rx, ry } = this._clientToRemote(e.clientX, e.clientY);
+            this._setCursorPos(rx, ry, true);
+            this.sendMouse(MOUSE_TYPE.MOVE, 0, rx, ry);
           }
         }
       }
@@ -876,6 +1547,7 @@ class WebRemoteController {
 
     const endPointer = (e) => {
       if (!this.loggedIn) return;
+      const isCancel = e.type === 'pointercancel';
       if (e.pointerType === 'mouse') {
         const { rx, ry } = this._clientToRemote(e.clientX, e.clientY);
         const btn = e.button === 2 ? MOUSE_BUTTON.RIGHT : e.button === 1 ? MOUSE_BUTTON.WHEEL : MOUSE_BUTTON.LEFT;
@@ -889,39 +1561,55 @@ class WebRemoteController {
       clearTimeout(this.longPressTimer);
       this.longPressTimer = null;
 
-      if (this.activePointers.size === 2 && !this.twoFingerMoved) {
-        const mid = this._pinchMid();
-        const { rx, ry } = this._clientToRemote(mid.x, mid.y);
-        this.sendMouse(MOUSE_TYPE.DOWN, MOUSE_BUTTON.RIGHT, rx, ry);
-        this.sendMouse(MOUSE_TYPE.UP, MOUSE_BUTTON.RIGHT, rx, ry);
-        toast('双指右键', 800);
-      } else if (this.activePointers.size === 1) {
-        if (this.mouseDownSent) {
-          const { rx, ry } = this._clientToRemote(e.clientX, e.clientY);
-          this.sendMouse(MOUSE_TYPE.UP, MOUSE_BUTTON.LEFT, rx, ry);
-          this.mouseDownSent = false;
-        } else if (!this.pointerMoved && !this.longPressFired) {
-          const target = this.mode === 'trackpad'
+      if (!isCancel) {
+        if (this.activePointers.size === 2 && !this.twoFingerMoved) {
+          const mid = this._pinchMid();
+          const { rx, ry } = this.mode === 'trackpad'
             ? { rx: Math.round(this.cursorX), ry: Math.round(this.cursorY) }
-            : this._clientToRemote(e.clientX, e.clientY);
-          const now = Date.now();
-          this.sendMouse(MOUSE_TYPE.DOWN, MOUSE_BUTTON.LEFT, target.rx, target.ry);
-          this.sendMouse(MOUSE_TYPE.UP, MOUSE_BUTTON.LEFT, target.rx, target.ry);
-          // Double tap sends second click automatically
-          if (this.lastTapPos && now - this.lastTapTime < 280 && Math.hypot(e.clientX - this.lastTapPos.x, e.clientY - this.lastTapPos.y) < 30) {
-            this.lastTapTime = 0;
-            this.lastTapPos = null;
-          } else {
-            this.lastTapTime = now;
-            this.lastTapPos = { x: e.clientX, y: e.clientY };
+            : this._clientToRemote(mid.x, mid.y);
+          this._setCursorPos(rx, ry, true);
+          this.sendMouse(MOUSE_TYPE.DOWN, MOUSE_BUTTON.RIGHT, rx, ry);
+          this.sendMouse(MOUSE_TYPE.UP, MOUSE_BUTTON.RIGHT, rx, ry);
+          const sp = this._cursorScreenPos();
+          this._showRipple(sp.sx, sp.sy, 'right');
+          toast('双指右键', 800);
+        } else if (this.activePointers.size === 1 && !this.wasMultiTouch) {
+          if (!this.pointerMoved && !this.longPressFired) {
+            const target = this.mode === 'trackpad'
+              ? { rx: Math.round(this.cursorX), ry: Math.round(this.cursorY) }
+              : this._clientToRemote(e.clientX, e.clientY);
+            this._setCursorPos(target.rx, target.ry, true);
+            const now = Date.now();
+            const isDouble = Boolean(
+              this.lastTapPos &&
+              now - this.lastTapTime < 300 &&
+              Math.hypot(e.clientX - this.lastTapPos.x, e.clientY - this.lastTapPos.y) < 34
+            );
+            this.sendMouse(MOUSE_TYPE.DOWN, MOUSE_BUTTON.LEFT, target.rx, target.ry);
+            this.sendMouse(MOUSE_TYPE.UP, MOUSE_BUTTON.LEFT, target.rx, target.ry);
+            const sp = this._cursorScreenPos();
+            this._showRipple(sp.sx, sp.sy, isDouble ? 'double' : 'left');
+            if (isDouble) {
+              this.lastTapTime = 0;
+              this.lastTapPos = null;
+            } else {
+              this.lastTapTime = now;
+              this.lastTapPos = { x: e.clientX, y: e.clientY };
+            }
           }
         }
       }
 
       this.activePointers.delete(e.pointerId);
       if (this.activePointers.size < 2) {
-        this.lastPinchDist = 0;
-        this.lastTwoMid = null;
+        this.pinchStart = null;
+      }
+      if (this.activePointers.size === 0) {
+        this.wasMultiTouch = false;
+        this.twoFingerMoved = false;
+        this.pointerStartPos = null;
+        this.lastTrackpadPos = null;
+        this.panStartPos = null;
       }
     };
 
@@ -930,34 +1618,13 @@ class WebRemoteController {
   }
 
   _bindKeyboardEvents() {
-    const ime = els.imeInput;
-
-    ime.addEventListener('compositionstart', () => { this.isComposing = true; });
-    ime.addEventListener('compositionend', (e) => {
-      this.isComposing = false;
-      const text = e.data || ime.value;
-      if (text) this._sendUnicodeText(text);
-      ime.value = '';
-    });
-    ime.addEventListener('input', (e) => {
-      if (this.isComposing) return;
-      if (e.inputType === 'deleteContentBackward') {
-        this.sendProto(encodeKeyEvent({ press: true, controlKey: ControlKey.Backspace }));
-      } else if (e.inputType === 'insertLineBreak') {
-        this.sendProto(encodeKeyEvent({ press: true, controlKey: ControlKey.Return }));
-      } else {
-        const text = ime.value || e.data || '';
-        if (text) this._sendUnicodeText(text);
-      }
-      ime.value = '';
-    });
-
     const specialMap = {
       Escape: ControlKey.Escape,
       Backspace: ControlKey.Backspace,
       Enter: ControlKey.Return,
       Tab: ControlKey.Tab,
       Delete: ControlKey.Delete,
+      Insert: ControlKey.Insert,
       ArrowUp: ControlKey.UpArrow,
       ArrowDown: ControlKey.DownArrow,
       ArrowLeft: ControlKey.LeftArrow,
@@ -966,11 +1633,89 @@ class WebRemoteController {
       End: ControlKey.End,
       PageUp: ControlKey.PageUp,
       PageDown: ControlKey.PageDown,
+      F1: ControlKey.F1, F2: ControlKey.F2, F3: ControlKey.F3, F4: ControlKey.F4,
+      F5: ControlKey.F5, F6: ControlKey.F6, F7: ControlKey.F7, F8: ControlKey.F8,
+      F9: ControlKey.F9, F10: ControlKey.F10, F11: ControlKey.F11, F12: ControlKey.F12,
     };
+
+    // Direct-to-PC invisible WebKit IME input: every committed char/Chinese phrase streams straight to remote PC!
+    const dime = els.directIme;
+    dime.addEventListener('focus', () => {
+      this.isComposing = false;
+      this.directImeOpen = true;
+      els.sessionScreen.classList.add('kb-open');
+      els.btnKeyboard.classList.add('active');
+      this._seedDirectIme();
+      this._syncShortcutVisibility();
+    });
+    dime.addEventListener('blur', () => {
+      setTimeout(() => {
+        if (document.activeElement !== dime && !this.isComposing) {
+          this.directImeOpen = false;
+          els.sessionScreen.classList.remove('kb-open');
+          els.btnKeyboard.classList.remove('active');
+          this._syncShortcutVisibility();
+          this._syncVisualViewport();
+        }
+      }, 120);
+    });
+    dime.addEventListener('compositionstart', () => {
+      this.isComposing = true;
+    });
+    dime.addEventListener('compositionend', (e) => {
+      this.isComposing = false;
+      const raw = e.data || (dime.value.startsWith(IME_SENTINEL) ? dime.value.slice(IME_SENTINEL.length) : dime.value);
+      if (raw) {
+        this._sendText(raw);
+      }
+      this._seedDirectIme();
+    });
+    dime.addEventListener('input', (e) => {
+      if (this.isComposing || e.isComposing) return;
+      if (e.inputType === 'deleteContentBackward') {
+        this.sendProto(encodeKeyEvent({ press: true, controlKey: ControlKey.Backspace }));
+      } else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') {
+        this.sendProto(encodeKeyEvent({ press: true, controlKey: ControlKey.Return }));
+      } else {
+        const val = dime.value;
+        const stripped = val.startsWith(IME_SENTINEL) ? val.slice(IME_SENTINEL.length) : val;
+        const text = stripped || e.data || '';
+        if (text) this._sendText(text);
+      }
+      this._seedDirectIme();
+    });
+    dime.addEventListener('keydown', (e) => {
+      if (this.isComposing || e.isComposing) return;
+      const modifiers = [];
+      if (e.ctrlKey) modifiers.push(ControlKey.Control);
+      if (e.altKey) modifiers.push(ControlKey.Alt);
+      if (e.shiftKey) modifiers.push(ControlKey.Shift);
+      if (e.metaKey) modifiers.push(ControlKey.Meta);
+
+      if (e.key === 'Backspace') {
+        // When sentinel is present, let `input` (deleteContentBackward) send Backspace to avoid double delete.
+        if (dime.value.length === 0) {
+          e.preventDefault();
+          this.sendProto(encodeKeyEvent({ press: true, controlKey: ControlKey.Backspace, modifiers }));
+          this._seedDirectIme();
+        }
+        return;
+      }
+      if (specialMap[e.key]) {
+        e.preventDefault();
+        this.sendProto(encodeKeyEvent({ press: true, controlKey: specialMap[e.key], modifiers }));
+        return;
+      }
+      if (e.key.length === 1 && (e.ctrlKey || e.altKey || e.metaKey)) {
+        e.preventDefault();
+        this.sendProto(encodeKeyEvent({ press: true, chr: e.key.toLowerCase().charCodeAt(0), modifiers }));
+      }
+    });
 
     document.addEventListener('keydown', (e) => {
       if (!this.loggedIn) return;
-      if (document.activeElement === els.clipboardText || document.activeElement === els.dialogPassword) return;
+      const ae = document.activeElement;
+      if (ae === els.clipboardText || ae === els.dialogPassword || ae === els.imeInput || ae === els.directIme) return;
       if (this.isComposing || e.isComposing) return;
 
       const modifiers = [];
@@ -985,20 +1730,27 @@ class WebRemoteController {
         return;
       }
 
-      if (document.activeElement !== ime && e.key.length === 1) {
+      if (e.key.length === 1) {
         e.preventDefault();
-        this.sendProto(encodeKeyEvent({ press: true, unicode: e.key.codePointAt(0), modifiers }));
+        const isHotkey = e.ctrlKey || e.altKey || e.metaKey;
+        if (isHotkey) {
+          this.sendProto(encodeKeyEvent({ press: true, chr: e.key.toLowerCase().charCodeAt(0), modifiers }));
+        } else {
+          this._sendText(e.key);
+        }
       }
     });
   }
 
-  _sendUnicodeText(text) {
-    for (const ch of text) {
-      const cp = ch.codePointAt(0);
-      if (cp === 10 || cp === 13) {
+  _sendText(text) {
+    if (!text) return;
+    const parts = String(text).split(/\r?\n/);
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i]) {
+        this.sendProto(encodeKeyEvent({ down: false, press: false, seq: parts[i] }));
+      }
+      if (i < parts.length - 1) {
         this.sendProto(encodeKeyEvent({ press: true, controlKey: ControlKey.Return }));
-      } else {
-        this.sendProto(encodeKeyEvent({ press: true, unicode: cp }));
       }
     }
   }
@@ -1021,6 +1773,35 @@ class WebRemoteController {
     return Math.min(vw / (this.displayWidth || 1920), vh / (this.displayHeight || 1080));
   }
 
+  _minScale() {
+    return Math.max(0.05, this._fitScale());
+  }
+
+  _maxScale() {
+    return Math.max(this._minScale() * 8, 2.5);
+  }
+
+  _zoomAround(targetScale, clientX, clientY) {
+    const rect = els.viewport.getBoundingClientRect();
+    const minS = this._minScale();
+    const maxS = this._maxScale();
+    const next = Math.max(minS, Math.min(maxS, targetScale));
+    if (next <= minS * 1.03) {
+      this.fitMode = true;
+      this._applyFitTransform();
+      return;
+    }
+    this.fitMode = false;
+    const ax = clientX - rect.left;
+    const ay = clientY - rect.top;
+    const cx = (ax - this.offsetX) / (this.scale || 1);
+    const cy = (ay - this.offsetY) / (this.scale || 1);
+    this.scale = next;
+    this.offsetX = ax - cx * next;
+    this.offsetY = ay - cy * next;
+    this._clampAndApplyTransform();
+  }
+
   _applyFitTransform() {
     const vw = els.viewport.clientWidth || window.innerWidth;
     const vh = els.viewport.clientHeight || window.innerHeight;
@@ -1030,10 +1811,100 @@ class WebRemoteController {
     this._applyTransform();
   }
 
+  _clampAndApplyTransform() {
+    const vw = els.viewport.clientWidth || window.innerWidth;
+    const vh = els.viewport.clientHeight || window.innerHeight;
+    const minS = this._minScale();
+    this.scale = Math.max(minS, Math.min(this._maxScale(), this.scale));
+    const sw = this.displayWidth * this.scale;
+    const sh = this.displayHeight * this.scale;
+    if (sw <= vw) {
+      this.offsetX = (vw - sw) / 2;
+    } else {
+      this.offsetX = Math.max(vw - sw, Math.min(0, this.offsetX));
+    }
+    if (sh <= vh) {
+      this.offsetY = (vh - sh) / 2;
+    } else {
+      this.offsetY = Math.max(vh - sh, Math.min(0, this.offsetY));
+    }
+    this._applyTransform();
+  }
+
   _applyTransform() {
     els.canvas.style.width = `${this.displayWidth}px`;
     els.canvas.style.height = `${this.displayHeight}px`;
-    els.canvas.style.transform = `translate(${this.offsetX}px, ${this.offsetY}px) scale(${this.scale})`;
+    els.canvas.style.transform = `translate3d(${this.offsetX}px, ${this.offsetY}px, 0) scale(${this.scale})`;
+    const minS = this._minScale();
+    const pct = this.fitMode ? 100 : Math.round((this.scale / minS) * 100);
+    els.btnFit.textContent = `${pct}%`;
+    this._updateCursorVisual();
+  }
+
+  _cursorScreenPos() {
+    return {
+      sx: (this.cursorX - this.displayOriginX) * this.scale + this.offsetX,
+      sy: (this.cursorY - this.displayOriginY) * this.scale + this.offsetY,
+    };
+  }
+
+  _setCursorPos(rx, ry, fromLocal) {
+    this.cursorX = Math.max(this.displayOriginX, Math.min(this.displayOriginX + this.displayWidth - 1, rx));
+    this.cursorY = Math.max(this.displayOriginY, Math.min(this.displayOriginY + this.displayHeight - 1, ry));
+    this.cursorVisible = true;
+    if (fromLocal) this.lastLocalMoveSentAt = Date.now();
+    this._updateCursorVisual();
+  }
+
+  _updateCursorVisual() {
+    if (!els.remoteCursor) return;
+    const show = this.loggedIn && this.cursorVisible;
+    els.remoteCursor.hidden = !show;
+    if (!show) return;
+    // Scale cursor smoothly with displayed resolution & zoom scale (natural size on phones & desktops).
+    const baseRemotePx = this.displayWidth >= 3000 ? 36 : this.displayWidth >= 2200 ? 30 : 24;
+    const boost = this.scale < 0.45 ? 1.55 : this.scale < 0.8 ? 1.25 : 1.0;
+    const cursorSize = Math.round(Math.max(10, Math.min(24, baseRemotePx * this.scale * boost)));
+    els.remoteCursor.style.setProperty('--cursor-size', `${cursorSize}px`);
+    const { sx, sy } = this._cursorScreenPos();
+    els.remoteCursor.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
+  }
+
+  _centerOnCursor() {
+    const vw = els.viewport.clientWidth || window.innerWidth;
+    const vh = els.viewport.clientHeight || window.innerHeight;
+    if (!this.fitMode) {
+      this.offsetX = vw / 2 - (this.cursorX - this.displayOriginX) * this.scale;
+      this.offsetY = vh / 2 - (this.cursorY - this.displayOriginY) * this.scale;
+      this._clampAndApplyTransform();
+    } else {
+      this.cursorX = this.displayOriginX + this.displayWidth / 2;
+      this.cursorY = this.displayOriginY + this.displayHeight / 2;
+      this.cursorVisible = true;
+      this.sendMouse(MOUSE_TYPE.MOVE, 0, Math.round(this.cursorX), Math.round(this.cursorY));
+      this._updateCursorVisual();
+    }
+    els.remoteCursor.classList.remove('is-ping');
+    void els.remoteCursor.offsetWidth;
+    els.remoteCursor.classList.add('is-ping');
+    clearTimeout(this._pingTimer);
+    this._pingTimer = setTimeout(() => els.remoteCursor.classList.remove('is-ping'), 700);
+    toast('鼠标已定位', 800);
+  }
+
+  _showRipple(sx, sy, kind = 'left') {
+    const el = els.touchRipple;
+    if (!el) return;
+    el.style.left = `${sx}px`;
+    el.style.top = `${sy}px`;
+    el.classList.remove('show', 'is-right', 'is-double');
+    if (kind === 'right') el.classList.add('is-right');
+    else if (kind === 'double') el.classList.add('is-double');
+    el.hidden = false;
+    void el.offsetWidth;
+    el.classList.add('show');
+    clearTimeout(this._rippleTimer);
+    this._rippleTimer = setTimeout(() => { el.hidden = true; }, 420);
   }
 
   _clientToRemote(cx, cy) {
@@ -1061,20 +1932,66 @@ class WebRemoteController {
     }
   }
 
-  _sendOptionUpdate() {
+  _supportedDecodingPayload(preferOverride = null) {
+    if (preferOverride === PreferCodec.VP9) {
+      return { h264: false, vp9: true, vp8: Boolean(this.codecSupport.vp8), prefer: PreferCodec.VP9 };
+    }
+    if (preferOverride === PreferCodec.VP8) {
+      return { h264: false, vp9: false, vp8: true, prefer: PreferCodec.VP8 };
+    }
+    return {
+      h264: Boolean(this.codecSupport.h264),
+      vp9: Boolean(this.codecSupport.vp9),
+      vp8: Boolean(this.codecSupport.vp8),
+      prefer: this.codecSupport.prefer,
+    };
+  }
+
+  _sendOptionUpdate(preferOverride = null) {
     const option = encodeOptionMessage({
       imageQuality: this.quality,
       showRemoteCursor: BoolOption.Yes,
       disableAudio: BoolOption.Yes,
       customFps: this.fps,
-      supportedDecoding: {
-        h264: Boolean(this.codecSupport.h264),
-        vp9: Boolean(this.codecSupport.vp9),
-        vp8: Boolean(this.codecSupport.vp8),
-        prefer: this.codecSupport.prefer,
-      },
+      supportedDecoding: this._supportedDecodingPayload(preferOverride),
     });
     this.sendProto(encodeMiscOption(option));
+  }
+
+  _triggerCodecFallback(reason = '') {
+    if (!this.loggedIn) return;
+    if (this.codecFallbackStage === 0 && this.codecSupport.vp9) {
+      this.codecFallbackStage = 1;
+      this.lastDiagnostic = '切 VP9 解码…';
+      this._updateStatBadge();
+      this._sendOptionUpdate(PreferCodec.VP9);
+      this.sendProto(encodeMiscRefreshVideo());
+      if (reason) console.warn('[WebCtrl] fallback to VP9:', reason);
+    } else if (this.codecFallbackStage <= 1 && this.codecSupport.vp8) {
+      this.codecFallbackStage = 2;
+      this.lastDiagnostic = '切 VP8 解码…';
+      this._updateStatBadge();
+      this._sendOptionUpdate(PreferCodec.VP8);
+      this.sendProto(encodeMiscRefreshVideo());
+      if (reason) console.warn('[WebCtrl] fallback to VP8:', reason);
+    }
+  }
+
+  _scheduleReconnect(reason = '连接波动') {
+    if (this.userDisconnected || !this.peerId) return;
+    if (this.reconnectAttempt >= RECONNECT_DELAYS_MS.length) {
+      this._showOverlay('连接已断开，请检查网络或点击重连', true);
+      return;
+    }
+    const delay = RECONNECT_DELAYS_MS[this.reconnectAttempt];
+    this.reconnectAttempt += 1;
+    this._showOverlay(`${reason}，正在重连 (${this.reconnectAttempt}/${RECONNECT_DELAYS_MS.length})…`, true);
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      if (!this.userDisconnected) {
+        this.startConnect(this.peerId, this.password);
+      }
+    }, delay);
   }
 
   async startConnect(peerId, password) {
@@ -1082,6 +1999,7 @@ class WebRemoteController {
       setConnectStatus('当前浏览器不支持 WebCodecs 解码', true);
       return;
     }
+    const mySeq = ++this.connectSeq;
     this.cleanupSession();
     this.peerId = peerId;
     this.password = password || '';
@@ -1091,22 +2009,31 @@ class WebRemoteController {
     this.encrypted = false;
     this.sendSeq = 0;
     this.recvSeq = 0;
+    this.decryptFailStreak = 0;
     this.secretKey = null;
     this.lastHash = null;
+    this.dragLocked = false;
+    els.btnDragLock.classList.remove('active');
 
     els.connectBtn.disabled = true;
     setConnectStatus(`正在连接设备 ${peerId}…`);
 
     try {
       const relayInfo = await this._requestRelayFromIdServer(peerId);
-      await this._openRelayAndHandshake(peerId, relayInfo);
+      if (mySeq !== this.connectSeq || this.userDisconnected) return;
+      await this._openRelayAndHandshake(peerId, relayInfo, mySeq);
     } catch (err) {
+      if (mySeq !== this.connectSeq || this.userDisconnected) return;
       console.error('[WebCtrl] connect failed:', err);
       const msg = err?.message || '连接失败';
-      setConnectStatus(msg, true);
-      els.connectBtn.disabled = false;
-      els.sessionScreen.hidden = true;
-      els.connectScreen.hidden = false;
+      if (!els.sessionScreen.hidden) {
+        this._scheduleReconnect(msg);
+      } else {
+        setConnectStatus(msg, true);
+        els.connectBtn.disabled = false;
+        els.sessionScreen.hidden = true;
+        els.connectScreen.hidden = false;
+      }
     }
   }
 
@@ -1114,9 +2041,16 @@ class WebRemoteController {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(wsUrl('/ws/id'));
       ws.binaryType = 'arraybuffer';
+      let settled = false;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { ws.close(); } catch (_) {}
+        fn(val);
+      };
       const timer = setTimeout(() => {
-        ws.close();
-        reject(new Error('连接信令服务器超时，请检查网络'));
+        done(reject, new Error('连接信令服务器超时，请检查网络'));
       }, 10000);
 
       ws.onopen = () => {
@@ -1129,37 +2063,38 @@ class WebRemoteController {
       };
 
       ws.onmessage = (ev) => {
-        clearTimeout(timer);
-        const msg = decodeRendezvousMessage(new Uint8Array(ev.data));
-        ws.close();
-        if (msg.type === 'relay_response') {
-          if (msg.refuseReason) {
-            reject(new Error(`被控端拒绝连接：${msg.refuseReason}`));
+        try {
+          const msg = decodeRendezvousMessage(new Uint8Array(ev.data));
+          if (msg.type === 'relay_response') {
+            if (msg.refuseReason) {
+              done(reject, new Error(`被控端拒绝连接：${msg.refuseReason}`));
+              return;
+            }
+            done(resolve, msg);
             return;
           }
-          resolve(msg);
-          return;
-        }
-        if (msg.type === 'punch_hole_response') {
-          if (msg.otherFailure) {
-            reject(new Error(msg.otherFailure));
+          if (msg.type === 'punch_hole_response') {
+            if (msg.otherFailure) {
+              done(reject, new Error(msg.otherFailure));
+              return;
+            }
+            const map = { 0: '设备 ID 不存在', 2: '目标设备当前离线', 3: '服务器密钥不匹配', 4: '授权超出限制' };
+            done(reject, new Error(map[msg.failure] || '无法连接目标设备'));
             return;
           }
-          const map = { 0: '设备 ID 不存在', 2: '目标设备当前离线', 3: '服务器密钥不匹配', 4: '授权超出限制' };
-          reject(new Error(map[msg.failure] || '无法连接目标设备'));
-          return;
+          done(reject, new Error('信令服务器返回了未知响应'));
+        } catch (err) {
+          done(reject, new Error('信令响应解析失败'));
         }
-        reject(new Error('信令服务器返回了未知响应'));
       };
 
       ws.onerror = () => {
-        clearTimeout(timer);
-        reject(new Error('无法连接信令服务 (/ws/id)，请确认网络正常'));
+        done(reject, new Error('无法连接信令服务 (/ws/id)，请确认网络正常'));
       };
     });
   }
 
-  async _openRelayAndHandshake(peerId, relayInfo) {
+  async _openRelayAndHandshake(peerId, relayInfo, mySeq) {
     let expectedSignPk = null;
     if (relayInfo.pk && relayInfo.pk.length > 0) {
       const verified = window.nacl.sign.open(relayInfo.pk, this.rsPubKey);
@@ -1174,15 +2109,18 @@ class WebRemoteController {
     const ws = new WebSocket(wsUrl('/ws/relay'));
     ws.binaryType = 'arraybuffer';
     this.relayWs = ws;
+    this.lastRecvAt = Date.now();
 
     this.renderer = new VideoRenderer(els.canvas, this.codecSupport, {
       onResolution: (w, h) => {
         this.displayWidth = w;
         this.displayHeight = h;
         if (this.fitMode) this._applyFitTransform();
+        else this._clampAndApplyTransform();
       },
       onStats: (s) => {
         this.stats = s;
+        this.lastFrameAt = Date.now();
         this.lastDiagnostic = '';
         if (this.codecFallbackTimer) {
           clearInterval(this.codecFallbackTimer);
@@ -1194,12 +2132,18 @@ class WebRemoteController {
         this.lastDiagnostic = text;
         this._updateStatBadge();
       },
+      onDecodeFatal: (codecFamily, errMsg) => {
+        this._triggerCodecFallback(`${codecFamily}: ${errMsg}`);
+      },
       onRequestKeyframe: () => {
+        this.lastRefreshAt = Date.now();
         this.sendProto(encodeMiscRefreshVideo());
       },
     });
 
     ws.onopen = () => {
+      if (mySeq !== this.connectSeq || this.relayWs !== ws) return;
+      this.lastRecvAt = Date.now();
       setConnectStatus('正在建立加密中继通道…');
       ws.send(encodeRequestRelay({
         id: peerId,
@@ -1212,6 +2156,7 @@ class WebRemoteController {
     };
 
     ws.onmessage = async (ev) => {
+      if (mySeq !== this.connectSeq || this.relayWs !== ws) return;
       let bytes = new Uint8Array(ev.data);
       if (bytes.length === 0) return;
 
@@ -1220,34 +2165,52 @@ class WebRemoteController {
         this.recvSeq += 1;
         const opened = window.nacl.secretbox.open(bytes, makeNonce(this.recvSeq), this.secretKey);
         if (!opened) {
-          console.warn('[WebCtrl] secretbox decrypt failed at seq', this.recvSeq);
+          this.decryptFailStreak += 1;
+          console.warn('[WebCtrl] secretbox decrypt failed at seq', this.recvSeq, 'streak=', this.decryptFailStreak);
+          if (this.decryptFailStreak >= 3) {
+            this.cleanupSession();
+            this._scheduleReconnect('加密流不同步');
+          }
           return;
         }
+        this.decryptFailStreak = 0;
         bytes = opened;
       }
 
-      const msg = decodeMessage(bytes);
-      await this._handlePeerMessage(msg, expectedSignPk);
+      this.lastRecvAt = Date.now();
+      let msg;
+      try {
+        msg = decodeMessage(bytes);
+      } catch (err) {
+        console.warn('[WebCtrl] decodeMessage error:', err);
+        return;
+      }
+      try {
+        await this._handlePeerMessage(msg, expectedSignPk, mySeq);
+      } catch (err) {
+        if (mySeq !== this.connectSeq) return;
+        console.error('[WebCtrl] handlePeerMessage error:', err);
+        if (!this.loggedIn) {
+          setConnectStatus(err?.message || '握手失败', true);
+          this.disconnect(false, err?.message || '握手失败');
+        }
+      }
     };
 
     ws.onclose = () => {
-      if (this.relayWs !== ws) return;
+      if (mySeq !== this.connectSeq || this.relayWs !== ws) return;
       clearInterval(this.keepaliveTimer);
       this.keepaliveTimer = null;
       if (this.userDisconnected) return;
-      if (this.loggedIn && this.reconnectAttempt < 3) {
-        this.reconnectAttempt += 1;
-        els.overlay.textContent = `连接波动，正在重连 (${this.reconnectAttempt}/3)…`;
-        els.overlay.hidden = false;
-        this.reconnectTimer = setTimeout(() => {
-          this.startConnect(this.peerId, this.password);
-        }, 1200 * this.reconnectAttempt);
+      if (this.loggedIn) {
+        this._scheduleReconnect('连接波动');
       } else {
         this.disconnect(false, '连接已断开');
       }
     };
 
     ws.onerror = () => {
+      if (mySeq !== this.connectSeq || this.relayWs !== ws) return;
       if (!this.loggedIn) {
         setConnectStatus('无法建立中继连接 (/ws/relay)', true);
         els.connectBtn.disabled = false;
@@ -1255,7 +2218,7 @@ class WebRemoteController {
     };
   }
 
-  async _handlePeerMessage(msg, expectedSignPk) {
+  async _handlePeerMessage(msg, expectedSignPk, mySeq) {
     if (msg.type === 'signed_id') {
       if (!expectedSignPk || !msg.id) {
         throw new Error('缺少端到端签名信息');
@@ -1286,6 +2249,7 @@ class WebRemoteController {
       if (!this.triedSameAccount) {
         this.triedSameAccount = true;
         const ticket = await this._requestSameAccountTicket(this.peerId, msg.challenge, msg.salt);
+        if (mySeq !== this.connectSeq) return;
         if (ticket) {
           this._sendLoginWithPasswordBytes(concat(SAME_ACCOUNT_PREFIX, new TextEncoder().encode(ticket)));
           return;
@@ -1311,19 +2275,37 @@ class WebRemoteController {
       }
       this.loggedIn = true;
       this.reconnectAttempt = 0;
+      this.loginCompletedAt = Date.now();
+      this.lastRecvAt = Date.now();
+      this.lastFrameAt = Date.now();
+      this.lastRefreshAt = Date.now();
       els.connectBtn.disabled = false;
       els.connectScreen.hidden = true;
       els.sessionScreen.hidden = false;
-      els.overlay.hidden = true;
-      els.btnQuality.textContent = QUALITY_LABELS[this.quality];
+      this._hideOverlay();
+      this.hudHidden = false;
+      els.tbToggle.hidden = true;
+      els.toolbar.hidden = false;
+      els.bottomDock.hidden = false;
+      this._syncQualityUI();
+      this._syncMousePodUI();
+      this._syncShortcutVisibility();
+      els.tbStatText.textContent = '等待画面';
+      els.menuDetail.textContent = '等待被控端画面…';
+      els.tbStat.classList.remove('is-ok', 'is-slow', 'is-bad');
+      this._wakeHud();
       setConnectStatus('');
 
       if (msg.peerInfo) {
         this._applyPeerInfo(msg.peerInfo);
       }
+      this._syncVisualViewport();
       this._applyFitTransform();
+      this._syncModeUI();
       this._startKeepalive();
+      this._acquireWakeLock();
       this.sendProto(encodeMiscRefreshVideo());
+
       this.codecFallbackStage = 0;
       clearInterval(this.codecFallbackTimer);
       this.codecFallbackTimer = setInterval(() => {
@@ -1332,34 +2314,20 @@ class WebRemoteController {
           this.codecFallbackTimer = null;
           return;
         }
-        this.sendProto(encodeMiscRefreshVideo());
-        if (this.codecFallbackStage === 0 && this.codecSupport.vp9) {
-          this.codecFallbackStage = 1;
-          this.lastDiagnostic = '切换 VP9 解码…';
+        const elapsed = Date.now() - this.loginCompletedAt;
+        // Only fall back from H.264 if packets ARE arriving and decoding yields no frames.
+        // Avoid forcing CPU VP8 on slow 4G connections before the first keyframe arrives.
+        if (this.renderer.rxCount >= 18 || (elapsed >= 6500 && this.renderer.rxCount > 0)) {
+          this._triggerCodecFallback(`no decoded frame after ${elapsed}ms, rx=${this.renderer.rxCount}`);
+        } else if (elapsed >= 5000 && this.renderer.rxCount === 0) {
+          this.lastDiagnostic = '等待被控端画面…';
           this._updateStatBadge();
-          const opt = encodeOptionMessage({
-            imageQuality: this.quality,
-            showRemoteCursor: BoolOption.Yes,
-            disableAudio: BoolOption.Yes,
-            customFps: this.fps,
-            supportedDecoding: { h264: false, vp9: true, vp8: Boolean(this.codecSupport.vp8), prefer: PreferCodec.VP9 },
-          });
-          this.sendProto(encodeMiscOption(opt));
-        } else if (this.codecFallbackStage === 1 && this.codecSupport.vp8) {
-          this.codecFallbackStage = 2;
-          this.lastDiagnostic = '切换 VP8 解码…';
-          this._updateStatBadge();
-          const opt = encodeOptionMessage({
-            imageQuality: this.quality,
-            showRemoteCursor: BoolOption.Yes,
-            disableAudio: BoolOption.Yes,
-            customFps: this.fps,
-            supportedDecoding: { h264: false, vp9: false, vp8: true, prefer: PreferCodec.VP8 },
-          });
-          this.sendProto(encodeMiscOption(opt));
+          this.sendProto(encodeMiscRefreshVideo());
         }
       }, 3000);
-      toast('已连接 · 端到端加密');
+      toast(this.mode === 'trackpad'
+        ? '已连接 · 单指移光标，双指缩放'
+        : '已连接 · 端到端加密');
       return;
     }
 
@@ -1368,7 +2336,16 @@ class WebRemoteController {
       return;
     }
 
+    if (msg.type === 'cursor_position') {
+      // Avoid cursor rubber-banding immediately after local touch/mouse input
+      if (Date.now() - this.lastLocalMoveSentAt > 260) {
+        this._setCursorPos(msg.x, msg.y, false);
+      }
+      return;
+    }
+
     if (msg.type === 'video_frame' && msg.codec && msg.frames?.length) {
+      this.lastFrameAt = Date.now();
       for (const f of msg.frames) {
         this.renderer?.pushFrame(msg.codec, f.data, f.key, f.pts);
       }
@@ -1389,8 +2366,21 @@ class WebRemoteController {
       return;
     }
 
-    if (msg.type === 'misc' && msg.closeReason) {
-      this.disconnect(true, `远端已断开：${msg.closeReason}`);
+    if (msg.type === 'misc') {
+      if (msg.switchDisplay && msg.switchDisplay.width > 0 && msg.switchDisplay.height > 0) {
+        const sd = msg.switchDisplay;
+        this.currentDisplay = sd.display || 0;
+        this.displayOriginX = sd.x || 0;
+        this.displayOriginY = sd.y || 0;
+        this.displayWidth = sd.width;
+        this.displayHeight = sd.height;
+        els.btnDisplay.textContent = `屏幕 ${this.currentDisplay + 1}`;
+        if (this.fitMode) this._applyFitTransform();
+        else this._clampAndApplyTransform();
+      }
+      if (msg.closeReason) {
+        this.disconnect(true, `远端已断开：${msg.closeReason}`);
+      }
     }
   }
 
@@ -1408,6 +2398,7 @@ class WebRemoteController {
     }
     els.btnDisplay.hidden = this.displays.length <= 1;
     els.btnDisplay.textContent = `屏幕 ${this.currentDisplay + 1}`;
+    this._updateCursorVisual();
   }
 
   async _requestSameAccountTicket(targetId, challenge, salt) {
@@ -1442,18 +2433,13 @@ class WebRemoteController {
       showRemoteCursor: BoolOption.Yes,
       disableAudio: BoolOption.Yes,
       customFps: this.fps,
-      supportedDecoding: {
-        h264: Boolean(this.codecSupport.h264),
-        vp9: Boolean(this.codecSupport.vp9),
-        vp8: Boolean(this.codecSupport.vp8),
-        prefer: this.codecSupport.prefer,
-      },
+      supportedDecoding: this._supportedDecodingPayload(),
     });
     this.sendProto(encodeLoginRequest({
       username: this.peerId,
       passwordBytes,
       myId: 'web-controller',
-      myName: 'LinkRemote Web',
+      myName: this.isMobile ? 'LinkRemote Mobile Web' : 'LinkRemote Web',
       option,
       version: APP_VERSION,
       myPlatform: 'Web',
@@ -1470,28 +2456,66 @@ class WebRemoteController {
   _startKeepalive() {
     clearInterval(this.keepaliveTimer);
     this.keepaliveTimer = setInterval(() => {
-      if (this.loggedIn && this.relayWs?.readyState === WebSocket.OPEN) {
-        this.sendProto(encodeTestDelay({ time: Date.now(), fromClient: true, lastDelay: this.lastDelayMs }));
+      if (!this.loggedIn || this.userDisconnected) return;
+      const now = Date.now();
+      const ws = this.relayWs;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        this._scheduleReconnect('连接中断');
+        return;
       }
-    }, 5000);
+      // Server sends TestDelay every 1s; >12s of silence means a dead/half-open socket.
+      if (now - this.lastRecvAt > DEAD_SOCKET_MS) {
+        console.warn('[WebCtrl] dead socket detected, silent ms=', now - this.lastRecvAt);
+        this.cleanupSession();
+        this._scheduleReconnect('网络无响应');
+        return;
+      }
+      // Gently request keyframe if video stream has gone stale for 15s (static or stalled).
+      if (this.lastFrameAt && now - this.lastFrameAt > VIDEO_STALL_REFRESH_MS && now - this.lastRefreshAt > VIDEO_STALL_REFRESH_MS) {
+        this.lastRefreshAt = now;
+        this.sendProto(encodeMiscRefreshVideo());
+      }
+      this.sendProto(encodeTestDelay({ time: now, fromClient: true, lastDelay: this.lastDelayMs }));
+    }, KEEPALIVE_INTERVAL_MS);
   }
 
   _updateStatBadge() {
     const parts = [];
-    if (this.stats.codec) parts.push(this.stats.codec);
-    if (this.stats.width && this.stats.height) parts.push(`${this.stats.width}×${this.stats.height}`);
+    if (this.stats.codec) {
+      parts.push(this.stats.software ? `${this.stats.codec}·软` : `${this.stats.codec}·硬`);
+    }
+    if (this.stats.width && this.stats.height) {
+      parts.push(`${this.stats.width}×${this.stats.height}`);
+    }
     if (this.stats.fps) parts.push(`${this.stats.fps}fps`);
     if (!this.stats.fps && this.lastDiagnostic) parts.push(this.lastDiagnostic);
     if (this.lastDelayMs > 0) parts.push(`${this.lastDelayMs}ms`);
-    els.tbStat.textContent = parts.length ? parts.join(' · ') : '等待画面…';
+    els.menuDetail.textContent = parts.length ? parts.join(' · ') : '等待画面…';
+
+    if (this.lastDiagnostic && !this.stats.fps) {
+      els.tbStatText.textContent = this.lastDiagnostic.replace(/…$/, '');
+    } else if (this.lastDelayMs > 0) {
+      els.tbStatText.textContent = `${this.lastDelayMs}ms`;
+    } else if (this.stats.fps) {
+      els.tbStatText.textContent = `${this.stats.fps}fps`;
+    } else {
+      els.tbStatText.textContent = '等待画面';
+    }
+    els.tbStat.classList.toggle('is-ok', this.stats.fps > 0 && this.lastDelayMs > 0 && this.lastDelayMs < 140);
+    els.tbStat.classList.toggle('is-slow', this.lastDelayMs >= 140 && this.lastDelayMs < 280);
+    els.tbStat.classList.toggle('is-bad', this.lastDelayMs >= 280 || (!this.stats.fps && Boolean(this.lastDiagnostic)));
   }
 
   cleanupSession() {
     clearTimeout(this.reconnectTimer);
     clearInterval(this.keepaliveTimer);
     clearInterval(this.codecFallbackTimer);
+    clearTimeout(this.longPressTimer);
     this.keepaliveTimer = null;
     this.codecFallbackTimer = null;
+    this.longPressTimer = null;
+    this.activePointers.clear();
+    this.pinchStart = null;
     if (this.relayWs) {
       const old = this.relayWs;
       this.relayWs = null;
@@ -1757,8 +2781,8 @@ class WebRemoteController {
       ctrlBtn.addEventListener('click', () => {
         if (isSelf) return;
         els.peerId.value = d.id;
-        this.quality = Number(els.qualitySelect.value) || ImageQuality.Best;
-        this.fps = Number(els.fpsSelect.value) || 30;
+        this.quality = Number(els.qualitySelect.value) || this.quality;
+        this.fps = Number(els.fpsSelect.value) === 60 ? 60 : 30;
         this.startConnect(cleanId, '');
       });
 
@@ -1806,10 +2830,8 @@ class WebRemoteController {
       copyBtn.textContent = '复制 ID';
       copyBtn.disabled = !d.id || d.controller_only;
       copyBtn.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(d.id);
-          setConnectStatus(`已复制设备 ID：${d.id}`);
-        } catch (_) {}
+        const ok = await copyTextSafe(d.id);
+        setConnectStatus(ok ? `已复制设备 ID：${d.id}` : '复制失败，请手动长按复制', !ok);
       });
 
       const delBtn = document.createElement('button');
@@ -1853,11 +2875,25 @@ class WebRemoteController {
   disconnect(userInitiated, statusMessage = '') {
     this.userDisconnected = userInitiated;
     this.loggedIn = false;
+    this.connectSeq += 1;
+    if (this.dragLocked) {
+      this._setDragLock(false);
+    }
+    clearTimeout(this._hudIdleTimer);
+    this._setMoreMenuOpen(false);
+    this._closeDirectIme();
+    this._closeDraftBar();
+    this.shortcutsPinned = false;
+    this.hudHidden = false;
+    this._syncMousePodUI();
+    this._syncShortcutVisibility();
+    this._releaseWakeLock();
     this.cleanupSession();
     els.connectBtn.disabled = false;
     els.sessionScreen.hidden = true;
     els.connectScreen.hidden = false;
-    els.overlay.hidden = true;
+    els.remoteCursor.hidden = true;
+    this._hideOverlay();
     if (statusMessage) setConnectStatus(statusMessage, !userInitiated);
   }
 }

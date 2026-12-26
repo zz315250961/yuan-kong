@@ -131,6 +131,11 @@ STATIC_FILES = {
         "image/png",
         "public, max-age=86400",
     ),
+    "/assets/app-icon-192.png": (
+        "assets/app-icon-192.png",
+        "image/png",
+        "public, max-age=86400",
+    ),
 }
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -604,11 +609,11 @@ def _get_hbbs_pub() -> str:
 
 
 def get_hbbs_live_ips() -> dict[str, str]:
-    """Read latest known peer IPs from hbbs logs (cached 15s) so proxy IP rotation never breaks is_self."""
+    """Read latest known peer IPs from hbbs logs (cached 30s) so proxy IP rotation never breaks is_self."""
     global _hbbs_ip_cache
     now = time.time()
     with _hbbs_probe_lock:
-        if now - _hbbs_ip_cache[0] < HBBS_PROBE_TTL_SECONDS:
+        if now - _hbbs_ip_cache[0] < 30:
             return _hbbs_ip_cache[1]
     mapping: dict[str, str] = {}
     try:
@@ -733,10 +738,14 @@ class Handler(BaseHTTPRequestHandler):
     # ---- low level helpers ----
 
     def log_message(self, fmt, *args):
+        msg = fmt % args
+        # Silence high-frequency 200 OK heartbeat polling to avoid flooding PM2 logs / disk I/O.
+        if "/api/heartbeat" in msg and '" 200 ' in msg:
+            return
         sys.stderr.write("[%s] %s %s\n" % (
             self.log_date_time_string(),
             self.address_string(),
-            fmt % args,
+            msg,
         ))
 
     def _origin_allowed(self) -> bool:
@@ -1301,8 +1310,33 @@ class Handler(BaseHTTPRequestHandler):
                     "_ip": hbbs_ips.get(clean_id) or last_ip,
                 }
             )
-        # Auto-detect "本机" safely: only when exactly one online device shares this request's IP.
-        ip_matches = [item for item in raw_items if item["online"] and item["_ip"] and item["_ip"] == client_ip]
+        # Auto-detect "本机" safely: only match when the caller's browser OS family is compatible
+        # with the device OS (so an iPhone/Android on the same home WiFi never locks out the PC!).
+        ua = (self.headers.get("User-Agent") or "").lower()
+        caller_is_mobile = any(k in ua for k in ("iphone", "ipad", "ipod", "android", "harmonyos", "openharmony", "mobile"))
+        caller_is_win = (not caller_is_mobile) and ("windows" in ua)
+        caller_is_mac = (not caller_is_mobile) and ("macintosh" in ua or "mac os x" in ua)
+        caller_is_linux = (not caller_is_mobile) and ("linux" in ua)
+
+        def _ua_matches_device(item) -> bool:
+            dev_os = ((item.get("info") or {}).get("os") or "").lower()
+            if caller_is_mobile:
+                if "android" in ua:
+                    return "android" in dev_os
+                # iOS/iPadOS are controller-only and cannot be controlled remotely
+                return False
+            if caller_is_win:
+                return "win" in dev_os
+            if caller_is_mac:
+                return "mac" in dev_os or "darwin" in dev_os
+            if caller_is_linux:
+                return "linux" in dev_os and "android" not in dev_os
+            return False
+
+        ip_matches = [
+            item for item in raw_items
+            if item["online"] and not item["controller_only"] and item["_ip"] and item["_ip"] == client_ip and _ua_matches_device(item)
+        ]
         if len(ip_matches) == 1:
             ip_matches[0]["is_self"] = True
             ip_matches[0]["can_connect"] = False
@@ -1682,8 +1716,14 @@ class Handler(BaseHTTPRequestHandler):
         self._route()
 
 
+class LinkRemoteHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def make_server(host=HOST, port=PORT):
-    return ThreadingHTTPServer((host, port), Handler)
+    return LinkRemoteHTTPServer((host, port), Handler)
 
 
 def main():

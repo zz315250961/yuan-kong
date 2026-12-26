@@ -224,13 +224,18 @@ export const ControlKey = {
   Space: 30,
   Tab: 31,
   UpArrow: 32,
+  RWin: 64,
+  RShift: 73,
+  RControl: 74,
+  RAlt: 75,
+  Insert: 58,
   CtrlAltDel: 100,
   LockScreen: 101,
 };
 
 // ---- RendezvousMessage builders/parsers ----
 
-export function encodePunchHoleRequest({ id, licenceKey, version = '1.0.52', forceRelay = true }) {
+export function encodePunchHoleRequest({ id, licenceKey, version = '1.0.54', forceRelay = true }) {
   const phr = new Writer()
     .stringField(1, id)
     .varintField(2, NatType.SYMMETRIC)
@@ -320,7 +325,7 @@ export function encodeOptionMessage({
   return w.finish();
 }
 
-export function encodeLoginRequest({ username = '', passwordBytes, myId = 'web-controller', myName = 'LinkRemote Web', option, version = '1.0.52', myPlatform = 'Web' }) {
+export function encodeLoginRequest({ username = '', passwordBytes, myId = 'web-controller', myName = 'LinkRemote Web', option, version = '1.0.54', myPlatform = 'Web' }) {
   const w = new Writer()
     .stringField(1, username)
     .bytesField(2, passwordBytes)
@@ -341,14 +346,18 @@ export function encodeMouseEvent({ mask = 0, x = 0, y = 0, modifiers = [] }) {
   return new Writer().msgField(10, w.finish()).finish();
 }
 
-export function encodeKeyEvent({ down = false, press = false, controlKey = null, unicode = null, modifiers = [], mode = 0 }) {
+export function encodeKeyEvent({ down = false, press = false, controlKey = null, chr = null, unicode = null, seq = null, modifiers = [], mode = 0 }) {
   const w = new Writer()
     .varintField(1, down ? 1 : 0)
     .varintField(2, press ? 1 : 0);
   if (controlKey !== null && controlKey !== undefined) {
     w.varintField(3, controlKey);
+  } else if (chr !== null && chr !== undefined) {
+    w.varintField(4, chr);
   } else if (unicode !== null && unicode !== undefined) {
     w.varintField(5, unicode);
+  } else if (seq !== null && seq !== undefined && seq !== '') {
+    w.stringField(6, seq);
   }
   for (const m of modifiers) w.varintField(8, m);
   if (mode) w.varintField(9, mode);
@@ -365,8 +374,9 @@ export function encodeClipboardText(text) {
 }
 
 export function encodeTestDelay({ time, fromClient = true, lastDelay = 0 }) {
+  const t = typeof time === 'bigint' ? time : BigInt(Math.floor(Number(time) || 0));
   const td = new Writer()
-    .varintFieldAlways(1, BigInt(Math.floor(time)))
+    .varintFieldAlways(1, t)
     .varintField(2, fromClient ? 1 : 0)
     .varintField(3, lastDelay)
     .finish();
@@ -449,6 +459,19 @@ function decodePeerInfo(bytes) {
   return info;
 }
 
+function decodeSwitchDisplay(bytes) {
+  const sd = { display: 0, x: 0, y: 0, width: 0, height: 0, cursorEmbedded: false };
+  for (const f of readFields(bytes)) {
+    if (f.num === 1) sd.display = Number(f.val);
+    else if (f.num === 2) sd.x = decodeZigZag(f.val);
+    else if (f.num === 3) sd.y = decodeZigZag(f.val);
+    else if (f.num === 4) sd.width = Number(f.val);
+    else if (f.num === 5) sd.height = Number(f.val);
+    else if (f.num === 6) sd.cursorEmbedded = f.val !== 0n;
+  }
+  return sd;
+}
+
 export function decodeMessage(buf) {
   for (const f of readFields(buf)) {
     if (f.num === 3 && f.wire === 2) {
@@ -460,12 +483,20 @@ export function decodeMessage(buf) {
       let time = 0n;
       let fromClient = false;
       let lastDelay = 0;
+      let targetBitrate = 0;
+      let targetFps = 0;
+      let qosTier = '';
+      let captureScale = '';
       for (const sf of readFields(f.bytes)) {
         if (sf.num === 1) time = sf.val;
         else if (sf.num === 2) fromClient = sf.val !== 0n;
         else if (sf.num === 3) lastDelay = Number(sf.val);
+        else if (sf.num === 4) targetBitrate = Number(sf.val);
+        else if (sf.num === 5) targetFps = Number(sf.val);
+        else if (sf.num === 6) qosTier = asString(sf.bytes);
+        else if (sf.num === 7) captureScale = asString(sf.bytes);
       }
-      return { type: 'test_delay', time, fromClient, lastDelay };
+      return { type: 'test_delay', time, fromClient, lastDelay, targetBitrate, targetFps, qosTier, captureScale };
     }
     if (f.num === 6 && f.wire === 2) {
       let codec = null;
@@ -499,6 +530,33 @@ export function decodeMessage(buf) {
       }
       return { type: 'hash', salt, challenge };
     }
+    if (f.num === 12 && f.wire === 2) {
+      let id = 0n;
+      let hotx = 0;
+      let hoty = 0;
+      let width = 0;
+      let height = 0;
+      for (const sf of readFields(f.bytes)) {
+        if (sf.num === 1) id = sf.val;
+        else if (sf.num === 2) hotx = decodeZigZag(sf.val);
+        else if (sf.num === 3) hoty = decodeZigZag(sf.val);
+        else if (sf.num === 4) width = Number(sf.val);
+        else if (sf.num === 5) height = Number(sf.val);
+      }
+      return { type: 'cursor_data', id, hotx, hoty, width, height };
+    }
+    if (f.num === 13 && f.wire === 2) {
+      let x = 0;
+      let y = 0;
+      for (const sf of readFields(f.bytes)) {
+        if (sf.num === 1) x = decodeZigZag(sf.val);
+        else if (sf.num === 2) y = decodeZigZag(sf.val);
+      }
+      return { type: 'cursor_position', x, y };
+    }
+    if (f.num === 14 && f.wire === 0) {
+      return { type: 'cursor_id', id: f.val };
+    }
     if (f.num === 16 && f.wire === 2) {
       let compress = false;
       let content = null;
@@ -512,10 +570,12 @@ export function decodeMessage(buf) {
     }
     if (f.num === 19 && f.wire === 2) {
       let closeReason = '';
+      let switchDisplay = null;
       for (const sf of readFields(f.bytes)) {
-        if (sf.num === 9) closeReason = asString(sf.bytes);
+        if (sf.num === 5 && sf.wire === 2) switchDisplay = decodeSwitchDisplay(sf.bytes);
+        else if (sf.num === 9) closeReason = asString(sf.bytes);
       }
-      return { type: 'misc', closeReason };
+      return { type: 'misc', closeReason, switchDisplay };
     }
     if (f.num === 25 && f.wire === 2) {
       return { type: 'peer_info', peerInfo: decodePeerInfo(f.bytes) };
