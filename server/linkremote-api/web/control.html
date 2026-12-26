@@ -13,9 +13,9 @@
   <link rel="manifest" href="/remote/manifest.webmanifest">
   <link rel="icon" href="/remote/assets/app-icon-192.png">
   <link rel="apple-touch-icon" href="/remote/assets/app-icon-192.png">
-  <link rel="stylesheet" href="/remote/assets/control.css?v=20261226c">
+  <link rel="stylesheet" href="/remote/assets/control.css?v=20261226d">
   <script src="/remote/assets/tweetnacl.min.js"></script>
-  <script type="module" src="/remote/assets/control.js?v=20261226c"></script>
+  <script type="module" src="/remote/assets/control.js?v=20261226d"></script>
 </head>
 <body>
   <!-- Single-page unified Hub: Device list + Quick connect + Account -->
@@ -46,7 +46,7 @@
           </div>
           <div class="quick-field quick-pwd">
             <label for="peer-password">连接密码（同账号留空免密）</label>
-            <input id="peer-password" name="password" type="password" autocomplete="current-password" placeholder="可留空">
+            <input id="peer-password" name="peerPassword" type="password" autocomplete="new-password" placeholder="可留空">
           </div>
           <div class="quick-field quick-opt">
             <label for="quality-select">画质</label>
@@ -79,6 +79,7 @@
         </div>
 
         <div id="hub-login-cta" class="empty-card">
+          <div id="hub-quick-login" class="saved-account-card" hidden></div>
           <h3>登录后一键免密远控我的设备</h3>
           <p class="muted">同一账号在电脑/手机登录后，无需记住 ID 和密码，直接点击设备卡片即可在当前页面开始控制。</p>
           <button id="cta-login-btn" class="btn btn-primary btn-auto" type="button">登录账号</button>
@@ -245,16 +246,21 @@
       <button class="tab-btn" type="button" data-auth-tab="reset">忘记密码</button>
     </div>
 
-    <form id="login-form" data-auth-pane="login">
-      <p class="dialog-note">登录后查看设备实时在线状态并免密一键远控。</p>
+    <form id="login-form" method="post" action="/remote/api/web/login" autocomplete="on" data-auth-pane="login">
+      <div id="dialog-quick-login" class="saved-account-card" hidden></div>
+      <p class="dialog-note">登录后在本设备长期保持登录，支持浏览器自动填充账号密码。</p>
       <div class="field">
         <label for="login-email">邮箱</label>
-        <input id="login-email" type="email" autocomplete="username" placeholder="name@example.com" required>
+        <input id="login-email" name="username" type="email" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" placeholder="name@example.com" required>
       </div>
       <div class="field">
         <label for="login-password">密码</label>
-        <input id="login-password" type="password" autocomplete="current-password" required>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="输入密码" required>
       </div>
+      <label class="remember-row">
+        <input id="login-remember" type="checkbox" checked>
+        <span>记住登录并保存此账号（本设备下次可快捷登录）</span>
+      </label>
       <div id="login-error" class="status-banner error" hidden></div>
       <div class="dialog-actions">
         <button id="login-cancel" class="btn" type="button">取消</button>
@@ -335,7 +341,10 @@
       </div>
       <div id="profile-error" class="status-banner error" hidden></div>
       <div class="dialog-actions profile-actions">
-        <button id="profile-logout" class="btn btn-danger-ghost btn-sm" type="button">退出登录</button>
+        <div class="logout-group">
+          <button id="profile-logout" class="btn btn-danger-ghost btn-sm" type="button" title="退出当前会话，保留本机快捷登录">退出登录</button>
+          <button id="profile-forget" class="btn btn-ghost btn-sm" type="button" title="退出并清除本机快捷登录记忆">忘记本机</button>
+        </div>
         <div class="profile-right-actions">
           <button id="profile-cancel" class="btn" type="button">取消</button>
           <button id="profile-save" class="btn btn-primary btn-auto" type="submit">保存</button>
@@ -395,7 +404,7 @@
       <h2>需要连接密码</h2>
       <p id="password-reason" class="dialog-note">请输入目标设备的访问密码。</p>
       <div class="field">
-        <input id="dialog-password" type="password" autocomplete="current-password" placeholder="设备连接密码" required>
+        <input id="dialog-password" type="password" autocomplete="new-password" placeholder="设备连接密码" required>
       </div>
       <div class="dialog-actions">
         <button id="password-cancel" class="btn" type="button">取消</button>

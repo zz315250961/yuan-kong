@@ -33,8 +33,8 @@ import {
   encodePunchHoleRequest,
   encodeRequestRelay,
   encodeTestDelay,
-} from './protocol.js?v=20261226c';
-import { VideoRenderer, detectSupportedCodecs } from './codec.js?v=20261226c';
+} from './protocol.js?v=20261226d';
+import { VideoRenderer, detectSupportedCodecs } from './codec.js?v=20261226d';
 
 const RS_PUB_KEY_B64 = 'POeMIX6duM6t5p1AiisDAtnNl1Kgu0k2iuseDwLFeDA=';
 const SAME_ACCOUNT_PREFIX = new TextEncoder().encode('LR_SAME_ACCT_V1:');
@@ -124,9 +124,12 @@ const els = {
   loginForm: $('#login-form'),
   loginEmail: $('#login-email'),
   loginPassword: $('#login-password'),
+  loginRemember: $('#login-remember'),
   loginError: $('#login-error'),
   loginCancel: $('#login-cancel'),
   loginSubmit: $('#login-submit'),
+  hubQuickLogin: $('#hub-quick-login'),
+  dialogQuickLogin: $('#dialog-quick-login'),
   profileDialog: $('#profile-dialog'),
   profileForm: $('#profile-form'),
   profileEmail: $('#profile-email'),
@@ -136,6 +139,7 @@ const els = {
   profileName: $('#profile-name'),
   profileError: $('#profile-error'),
   profileLogout: $('#profile-logout'),
+  profileForget: $('#profile-forget'),
   profileCancel: $('#profile-cancel'),
   profileSave: $('#profile-save'),
   changePwdForm: $('#change-pwd-form'),
@@ -361,6 +365,7 @@ class WebRemoteController {
 
     // Input & viewport state
     this.user = null;
+    this.rememberedAccount = null;
     this.pendingAvatar = null;
     this.devices = [];
     this.hubPollTimer = null;
@@ -1095,8 +1100,16 @@ class WebRemoteController {
     const openLogin = () => {
       els.loginError.hidden = true;
       els.loginPassword.value = '';
+      // Pre-fill most recent saved email so iOS Safari / Chrome Password AutoFill matches immediately.
+      const savedEmail = this.rememberedAccount?.email || this._getLastSavedEmail();
+      if (savedEmail && !els.loginEmail.value) {
+        els.loginEmail.value = savedEmail;
+      }
+      if (els.loginRemember) els.loginRemember.checked = true;
+      this._renderQuickLoginCards();
       els.loginDialog.showModal();
-      els.loginEmail.focus();
+      if (els.loginEmail.value) els.loginPassword.focus();
+      else els.loginEmail.focus();
     };
     els.ctaLoginBtn.addEventListener('click', openLogin);
     els.hubAuthBtn.addEventListener('click', () => {
@@ -1171,12 +1184,36 @@ class WebRemoteController {
     });
     els.profileLogout.addEventListener('click', async () => {
       try {
-        await fetch(`${apiPrefix()}/api/web/logout`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        await fetch(`${apiPrefix()}/api/web/logout`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ forget_device: false }),
+        });
       } catch (_) {}
       els.profileDialog.close();
       this.user = null;
       this.devices = [];
+      await this._loadRememberedAccount();
       this._renderHub();
+    });
+    els.profileForget?.addEventListener('click', async () => {
+      try {
+        await fetch(`${apiPrefix()}/api/web/logout`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ forget_device: true }),
+        });
+      } catch (_) {}
+      this._clearSavedAccounts();
+      this.rememberedAccount = null;
+      els.profileDialog.close();
+      this.user = null;
+      this.devices = [];
+      this._renderQuickLoginCards();
+      this._renderHub();
+      setConnectStatus('已退出并清除本机快捷登录记录');
     });
 
     // Dialog close helpers
@@ -1239,7 +1276,12 @@ class WebRemoteController {
       try {
         const resp = await fetch(`${apiPrefix()}/api/web/register`, {
           method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: els.regEmail.value.trim(), code: els.regCode.value.trim(), password: els.regPwd.value }),
+          body: JSON.stringify({
+            username: els.regEmail.value.trim(),
+            code: els.regCode.value.trim(),
+            password: els.regPwd.value,
+            remember_device: true,
+          }),
         });
         const body = await resp.json().catch(() => ({}));
         if (!resp.ok || body.error) { els.regError.textContent = body.error || '注册失败'; els.regError.hidden = false; return; }
@@ -1308,14 +1350,18 @@ class WebRemoteController {
       e.preventDefault();
       els.loginError.hidden = true;
       els.loginSubmit.disabled = true;
+      const username = els.loginEmail.value.trim();
+      const password = els.loginPassword.value;
+      const rememberDevice = els.loginRemember ? els.loginRemember.checked : true;
       try {
         const resp = await fetch(`${apiPrefix()}/api/web/login`, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            username: els.loginEmail.value.trim(),
-            password: els.loginPassword.value,
+            username,
+            password,
+            remember_device: rememberDevice,
           }),
         });
         const body = await resp.json().catch(() => ({}));
@@ -1323,6 +1369,23 @@ class WebRemoteController {
           els.loginError.textContent = body.error || `登录失败 (${resp.status})`;
           els.loginError.hidden = false;
           return;
+        }
+        if (rememberDevice && body.user) {
+          this._saveAccountMeta(body.user);
+        } else if (!rememberDevice) {
+          this._clearSavedAccounts();
+          this.rememberedAccount = null;
+        }
+        // Let supported browsers (Chrome/Edge) persist credentials via Password Manager cleanly.
+        if (window.PasswordCredential && navigator.credentials?.store) {
+          try {
+            const cred = new window.PasswordCredential({
+              id: username,
+              password,
+              name: body.user?.display_name || username,
+            });
+            await navigator.credentials.store(cred);
+          } catch (_) {}
         }
         els.loginDialog.close();
         await this._loadHubSession();
@@ -2595,6 +2658,141 @@ class WebRemoteController {
     }
   }
 
+  _getLastSavedEmail() {
+    try {
+      const list = JSON.parse(readStorage('lr_saved_accounts', '[]'));
+      return Array.isArray(list) && list[0]?.email ? String(list[0].email) : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  _saveAccountMeta(user) {
+    if (!user?.email) return;
+    // Store ONLY non-sensitive display info (never password or token!).
+    const entry = {
+      email: String(user.email),
+      display_name: String(user.display_name || ''),
+      avatar: String(user.avatar || ''),
+    };
+    let list = [];
+    try {
+      const parsed = JSON.parse(readStorage('lr_saved_accounts', '[]'));
+      if (Array.isArray(parsed)) list = parsed.filter((x) => x && x.email && x.email !== entry.email);
+    } catch (_) {}
+    list.unshift(entry);
+    writeStorage('lr_saved_accounts', JSON.stringify(list.slice(0, 3)));
+    this.rememberedAccount = entry;
+  }
+
+  _clearSavedAccounts() {
+    try { localStorage.removeItem('lr_saved_accounts'); } catch (_) {}
+  }
+
+  async _loadRememberedAccount() {
+    try {
+      const resp = await fetch(`${apiPrefix()}/api/web/remembered`, { credentials: 'same-origin' });
+      if (!resp.ok) {
+        this.rememberedAccount = null;
+        this._renderQuickLoginCards();
+        return;
+      }
+      const body = await resp.json().catch(() => ({}));
+      this.rememberedAccount = body?.remembered || null;
+      if (this.rememberedAccount) {
+        this._saveAccountMeta(this.rememberedAccount);
+      }
+    } catch (_) {
+      this.rememberedAccount = null;
+    }
+    this._renderQuickLoginCards();
+  }
+
+  async _doQuickLogin() {
+    els.loginError.hidden = true;
+    try {
+      const resp = await fetch(`${apiPrefix()}/api/web/quick-login`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok || body.error) {
+        if (resp.status === 401) {
+          this.rememberedAccount = null;
+          this._renderQuickLoginCards();
+        }
+        setConnectStatus(body.error || '快捷登录已失效，请用密码登录', true);
+        return;
+      }
+      if (body.user) this._saveAccountMeta(body.user);
+      if (els.loginDialog.open) els.loginDialog.close();
+      await this._loadHubSession();
+      setConnectStatus('已通过本机保存账号快捷登录');
+    } catch (_) {
+      setConnectStatus('快捷登录失败，请检查网络', true);
+    }
+  }
+
+  async _forgetSavedAccount() {
+    try {
+      await fetch(`${apiPrefix()}/api/web/forget-device`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+    } catch (_) {}
+    this._clearSavedAccounts();
+    this.rememberedAccount = null;
+    this._renderQuickLoginCards();
+    setConnectStatus('已移除本机快捷登录账号');
+  }
+
+  _renderQuickLoginCards() {
+    const acc = this.rememberedAccount;
+    for (const container of [els.hubQuickLogin, els.dialogQuickLogin]) {
+      if (!container) continue;
+      container.replaceChildren();
+      if (!acc || !acc.email || this.user) {
+        container.hidden = true;
+        continue;
+      }
+      container.hidden = false;
+      const meta = document.createElement('div');
+      meta.className = 'saved-account-meta';
+      const av = document.createElement('div');
+      av.className = 'avatar-sm';
+      this._renderAvatarBox(av, acc.avatar || '', acc.display_name || acc.email);
+      const txt = document.createElement('div');
+      txt.className = 'saved-account-text';
+      const title = document.createElement('strong');
+      title.textContent = acc.display_name || acc.email.split('@')[0];
+      const sub = document.createElement('span');
+      sub.textContent = acc.email;
+      txt.append(title, sub);
+      meta.append(av, txt);
+
+      const actions = document.createElement('div');
+      actions.className = 'saved-account-actions';
+      const quickBtn = document.createElement('button');
+      quickBtn.type = 'button';
+      quickBtn.className = 'btn btn-primary btn-sm';
+      quickBtn.textContent = '快捷登录';
+      quickBtn.addEventListener('click', () => this._doQuickLogin());
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'btn btn-ghost btn-sm';
+      rmBtn.title = '移除本机快捷登录';
+      rmBtn.textContent = '×';
+      rmBtn.addEventListener('click', () => this._forgetSavedAccount());
+      actions.append(quickBtn, rmBtn);
+
+      container.append(meta, actions);
+    }
+  }
+
   async _loadHubSession() {
     try {
       const resp = await fetch(`${apiPrefix()}/api/currentUser`, {
@@ -2606,13 +2804,19 @@ class WebRemoteController {
       if (!resp.ok) {
         this.user = null;
         this.devices = [];
+        await this._loadRememberedAccount();
         this._renderHub();
         return;
       }
       this.user = await resp.json();
+      if (this.user?.email) {
+        this._saveAccountMeta(this.user);
+      }
+      this._renderQuickLoginCards();
       await this._loadHubDevices(false);
     } catch (_) {
       this.user = null;
+      await this._loadRememberedAccount();
       this._renderHub();
     }
   }

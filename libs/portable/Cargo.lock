@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "linkremote-portable-packer"
-version = "1.0.54"
+version = "1.0.55"
 dependencies = [
  "brotli",
  "dirs",

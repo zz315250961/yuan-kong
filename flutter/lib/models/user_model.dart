@@ -391,6 +391,8 @@ class UserModel {
     return true;
   }
 
+  Future<String> _apiServer() async => (await bind.mainGetApiServer()).trim();
+
   Future<bool> renameMyDevice(String uuid, String newName,
       {required AccountDeviceSession expectedSession}) async {
     if (uuid.trim().isEmpty || expectedSession.token.isEmpty) return false;

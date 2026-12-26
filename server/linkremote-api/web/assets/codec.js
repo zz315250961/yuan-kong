@@ -6,7 +6,7 @@
  *   Android Chrome/Edge, and Desktop browsers.
  */
 
-import { PreferCodec } from './protocol.js?v=20261226c';
+import { PreferCodec } from './protocol.js?v=20261226d';
 
 const CODEC_CANDIDATES = {
   h264: ['avc1.42E01E', 'avc1.42e01f', 'avc1.4d002a', 'avc1.4d0032', 'avc1.64002a', 'avc1.640033'],

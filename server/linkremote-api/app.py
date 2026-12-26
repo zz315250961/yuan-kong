@@ -43,6 +43,7 @@ import sys
 import threading
 import time
 from email.message import EmailMessage
+from email.utils import formatdate
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -67,17 +68,19 @@ DEFAULT_CLIENT_CONFIG = {
     "web_control_subtitle": "iPhone、鸿蒙浏览器打开即可控制",
     "auto_start_service": True,
     "default_view_style": "adaptive",
-    "default_image_quality": "best",
+    "default_image_quality": "balanced",
     "silent_update_enabled": True,
     "notice": "",
 }
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("LINKREMOTE_PORT", "21114"))
 WEB_COOKIE_NAME = "linkremote_session"
+WEB_REMEMBER_COOKIE_NAME = "linkremote_remember"
 WEB_PREFIX = "/remote"
 COOKIE_SECURE = os.environ.get("LINKREMOTE_COOKIE_SECURE", "1") != "0"
 ALLOWED_ORIGIN = os.environ.get("LINKREMOTE_ALLOWED_ORIGIN", "").rstrip("/")
 TOKEN_TTL_DAYS = 180
+COOKIE_MAX_AGE = TOKEN_TTL_DAYS * 86400
 PBKDF2_ITERATIONS = 120_000
 MAX_ATTEMPTS_PER_MINUTE = 10
 CODE_TTL_SECONDS = 600
@@ -275,6 +278,21 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_codes_email_purpose "
             "ON verification_codes(email, purpose)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS web_remember_tokens (
+                token_hash TEXT PRIMARY KEY,
+                user_id    INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_web_remember_user "
+            "ON web_remember_tokens(user_id)"
+        )
         account_sessions.init_session_schema(conn)
         conn.commit()
 
@@ -350,7 +368,36 @@ def create_session(conn: sqlite3.Connection, user_id: int, metadata=None) -> str
     return token
 
 
-def auth_response(token: str, row: sqlite3.Row, web_session: bool):
+def format_web_cookie(name: str, value: str, max_age: int = COOKIE_MAX_AGE) -> str:
+    expires_at = formatdate(time.time() + max(0, max_age), usegmt=True)
+    parts = [
+        f"{name}={value}",
+        f"Path={WEB_PREFIX}",
+        "HttpOnly",
+        "SameSite=Lax",
+        f"Max-Age={max(0, max_age)}",
+        f"Expires={expires_at}",
+    ]
+    if COOKIE_SECURE:
+        parts.append("Secure")
+    return "; ".join(parts)
+
+
+def hash_remember_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def create_remember_token(conn: sqlite3.Connection, user_id: int) -> str:
+    raw = secrets.token_urlsafe(32)
+    conn.execute("DELETE FROM web_remember_tokens WHERE expires_at < ?", (now_iso(),))
+    conn.execute(
+        "INSERT INTO web_remember_tokens (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+        (hash_remember_token(raw), user_id, now_iso(), expires_iso()),
+    )
+    return raw
+
+
+def auth_response(token: str, row: sqlite3.Row, web_session: bool, remember_token: str = ""):
     if not web_session:
         return (
             {
@@ -360,13 +407,14 @@ def auth_response(token: str, row: sqlite3.Row, web_session: bool):
             },
             {},
         )
-    cookie = (
-        f"{WEB_COOKIE_NAME}={token}; Path={WEB_PREFIX}; HttpOnly; SameSite=Lax"
-        + ("; Secure" if COOKIE_SECURE else "")
-    )
+    # Put remember cookie first and session cookie last so single-header readers still see linkremote_session.
+    cookies = []
+    if remember_token:
+        cookies.append(format_web_cookie(WEB_REMEMBER_COOKIE_NAME, remember_token, COOKIE_MAX_AGE))
+    cookies.append(format_web_cookie(WEB_COOKIE_NAME, token, COOKIE_MAX_AGE))
     return (
         {"ok": True, "user": user_to_payload(row)},
-        {"Set-Cookie": cookie},
+        {"Set-Cookie": cookies},
     )
 
 
@@ -787,7 +835,11 @@ class Handler(BaseHTTPRequestHandler):
             **(extra_headers or {}),
         }
         for name, value in headers.items():
-            self.send_header(name, value)
+            if isinstance(value, (list, tuple)):
+                for item in value:
+                    self.send_header(name, item)
+            else:
+                self.send_header(name, value)
         self.end_headers()
         if self.command.upper() != "HEAD":
             self.wfile.write(body)
@@ -825,7 +877,7 @@ class Handler(BaseHTTPRequestHandler):
             return auth[7:].strip()
         return ""
 
-    def _cookie_token(self) -> str:
+    def _cookie_value(self, name: str) -> str:
         raw = self.headers.get("Cookie") or ""
         if not raw:
             return ""
@@ -834,8 +886,14 @@ class Handler(BaseHTTPRequestHandler):
             cookie.load(raw)
         except Exception:
             return ""
-        morsel = cookie.get(WEB_COOKIE_NAME)
+        morsel = cookie.get(name)
         return morsel.value.strip() if morsel else ""
+
+    def _cookie_token(self) -> str:
+        return self._cookie_value(WEB_COOKIE_NAME)
+
+    def _remember_cookie_token(self) -> str:
+        return self._cookie_value(WEB_REMEMBER_COOKIE_NAME)
 
     def _session_token(self) -> str:
         return self._bearer_token() or self._cookie_token()
@@ -994,6 +1052,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             user_id = cur.lastrowid
             token = create_session(conn, user_id, account_sessions.session_metadata(body, web_session))
+            remember_token = ""
+            if web_session and body.get("remember_device", True) is not False:
+                remember_token = create_remember_token(conn, user_id)
             row = conn.execute(
                 "SELECT * FROM users WHERE id = ?", (user_id,)
             ).fetchone()
@@ -1004,7 +1065,7 @@ class Handler(BaseHTTPRequestHandler):
                 str(body.get("uuid") or ""),
                 body.get("deviceInfo") if isinstance(body.get("deviceInfo"), dict) else {},
             )
-        payload, headers = auth_response(token, row, web_session)
+        payload, headers = auth_response(token, row, web_session, remember_token=remember_token)
         self._send_json(payload, extra_headers=headers)
 
     def handle_reset_password(self):
@@ -1034,8 +1095,9 @@ class Handler(BaseHTTPRequestHandler):
                 "UPDATE users SET password_hash = ? WHERE id = ?",
                 (hash_password(password, salt), row["id"]),
             )
-            # 密码重置后强制全部设备重新登录
+            # 密码重置后强制全部设备重新登录并清除本机快捷登录凭据
             conn.execute("DELETE FROM tokens WHERE user_id = ?", (row["id"],))
+            conn.execute("DELETE FROM web_remember_tokens WHERE user_id = ?", (row["id"],))
             conn.commit()
         self._send_json({"ok": True, "message": "密码已重置，请使用新密码登录"})
 
@@ -1090,6 +1152,12 @@ class Handler(BaseHTTPRequestHandler):
             if row["status"] == 0:
                 return self._error(403, "账号已被禁用")
             token = create_session(conn, row["id"], account_sessions.session_metadata(body, web_session))
+            remember_token = ""
+            old_remember = self._remember_cookie_token() if web_session else ""
+            if old_remember:
+                conn.execute("DELETE FROM web_remember_tokens WHERE token_hash = ?", (hash_remember_token(old_remember),))
+            if web_session and body.get("remember_device", True) is not False:
+                remember_token = create_remember_token(conn, row["id"])
             upsert_device(
                 conn,
                 row["id"],
@@ -1097,14 +1165,85 @@ class Handler(BaseHTTPRequestHandler):
                 str(body.get("uuid") or ""),
                 body.get("deviceInfo") if isinstance(body.get("deviceInfo"), dict) else {},
             )
-        payload, headers = auth_response(token, row, web_session)
+        payload, headers = auth_response(token, row, web_session, remember_token=remember_token)
+        if web_session and body.get("remember_device", True) is False and old_remember:
+            headers["Set-Cookie"] = [
+                format_web_cookie(WEB_REMEMBER_COOKIE_NAME, "", 0),
+                *headers["Set-Cookie"],
+            ]
         self._send_json(payload, extra_headers=headers)
+
+    def handle_remembered(self):
+        raw = self._remember_cookie_token()
+        if not raw:
+            return self._send_json({"remembered": None})
+        with db_connect() as conn:
+            row = conn.execute(
+                """
+                SELECT u.* FROM web_remember_tokens r
+                JOIN users u ON u.id = r.user_id
+                WHERE r.token_hash = ? AND r.expires_at > ? AND u.status = 1
+                """,
+                (hash_remember_token(raw), now_iso()),
+            ).fetchone()
+        if row is None:
+            return self._send_json(
+                {"remembered": None},
+                extra_headers={"Set-Cookie": format_web_cookie(WEB_REMEMBER_COOKIE_NAME, "", 0)},
+            )
+        self._send_json({"remembered": {
+            "email": row["email"],
+            "display_name": row["display_name"] if "display_name" in row.keys() else "",
+            "avatar": row["avatar"] if "avatar" in row.keys() else "",
+        }})
+
+    def handle_quick_login(self):
+        if rate_limited("quick-login:" + self._client_key()):
+            return self._error(429, "操作过于频繁，请稍后再试")
+        raw = self._remember_cookie_token()
+        if not raw:
+            return self._error(401, "本机未保存快捷登录凭据，请使用密码登录")
+        token_hash = hash_remember_token(raw)
+        body = self._read_body()
+        with db_connect() as conn:
+            row = conn.execute(
+                """
+                SELECT u.* FROM web_remember_tokens r
+                JOIN users u ON u.id = r.user_id
+                WHERE r.token_hash = ? AND r.expires_at > ?
+                """,
+                (token_hash, now_iso()),
+            ).fetchone()
+            if row is None:
+                return self._error(401, "快捷登录凭据已失效，请重新输入密码登录")
+            if row["status"] == 0:
+                conn.execute("DELETE FROM web_remember_tokens WHERE token_hash = ?", (token_hash,))
+                conn.commit()
+                return self._error(403, "账号已被禁用")
+            conn.execute("DELETE FROM web_remember_tokens WHERE token_hash = ?", (token_hash,))
+            token = create_session(conn, row["id"], account_sessions.session_metadata(body, web_session=True))
+            next_remember = create_remember_token(conn, row["id"])
+        payload, headers = auth_response(token, row, web_session=True, remember_token=next_remember)
+        self._send_json(payload, extra_headers=headers)
+
+    def handle_forget_device(self):
+        raw = self._remember_cookie_token()
+        if raw:
+            with db_connect() as conn:
+                conn.execute("DELETE FROM web_remember_tokens WHERE token_hash = ?", (hash_remember_token(raw),))
+                conn.commit()
+        self._send_json(
+            {"ok": True},
+            extra_headers={"Set-Cookie": format_web_cookie(WEB_REMEMBER_COOKIE_NAME, "", 0)},
+        )
 
     def handle_current_user(self):
         row = self._auth_user()
         if row is None:
             return self._error(401, "登录已失效，请重新登录")
         body = self._read_body()
+        cookie_token = self._cookie_token()
+        is_cookie_auth = bool(cookie_token) and not bool(self._bearer_token())
         with db_connect() as conn:
             upsert_device(
                 conn,
@@ -1115,7 +1254,16 @@ class Handler(BaseHTTPRequestHandler):
             )
             account_sessions.refresh_session_metadata(
                 conn, row["id"], self._session_token(), body, now_iso())
-        self._send_json(user_to_payload(row))
+            if is_cookie_auth:
+                # Sliding renewal keeps active browsers signed in without repeated re-login.
+                conn.execute(
+                    "UPDATE tokens SET expires_at = ? WHERE token = ? AND user_id = ?",
+                    (expires_iso(), cookie_token, row["id"]),
+                )
+        extra = {}
+        if is_cookie_auth:
+            extra["Set-Cookie"] = format_web_cookie(WEB_COOKIE_NAME, cookie_token, COOKIE_MAX_AGE)
+        self._send_json(user_to_payload(row), extra_headers=extra)
 
     def handle_device_heartbeat(self):
         # Account ownership comes only from the authenticated session. Native
@@ -1149,17 +1297,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_logout(self, web_session=False):
         token = self._session_token()
+        body = self._read_body() if web_session else {}
+        forget_device = bool(body.get("forget_device"))
         if token:
             with db_connect() as conn:
                 conn.execute("DELETE FROM tokens WHERE token = ?", (token,))
+                if web_session and forget_device:
+                    raw_rem = self._remember_cookie_token()
+                    if raw_rem:
+                        conn.execute("DELETE FROM web_remember_tokens WHERE token_hash = ?", (hash_remember_token(raw_rem),))
                 conn.commit()
         headers = {}
         if web_session:
-            headers["Set-Cookie"] = (
-                f"{WEB_COOKIE_NAME}=; Path={WEB_PREFIX}; HttpOnly; SameSite=Lax; "
-                "Max-Age=0"
-                + ("; Secure" if COOKIE_SECURE else "")
-            )
+            cookies = [format_web_cookie(WEB_COOKIE_NAME, "", 0)]
+            if forget_device:
+                cookies.insert(0, format_web_cookie(WEB_REMEMBER_COOKIE_NAME, "", 0))
+            headers["Set-Cookie"] = cookies
         self._send_json({"ok": True}, extra_headers=headers)
 
     def handle_sessions(self):
@@ -1462,11 +1615,12 @@ class Handler(BaseHTTPRequestHandler):
                 "UPDATE users SET password_hash = ? WHERE id = ?",
                 (hash_password(new_password, user["salt"]), user["id"]),
             )
-            # Revoke other sessions while keeping current browser logged in.
+            # Revoke other sessions and all remembered device tokens on password change.
             conn.execute(
                 "DELETE FROM tokens WHERE user_id = ? AND token != ?",
                 (user["id"], current_token),
             )
+            conn.execute("DELETE FROM web_remember_tokens WHERE user_id = ?", (user["id"],))
             conn.commit()
         self._send_json({"ok": True, "message": "密码已修改，其他设备需重新登录"})
 
@@ -1636,6 +1790,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_login()
         if path == "/api/web/login" and method == "POST":
             return self.handle_login(web_session=True)
+        if path == "/api/web/remembered" and method == "GET":
+            return self.handle_remembered()
+        if path == "/api/web/quick-login" and method == "POST":
+            return self.handle_quick_login()
+        if path == "/api/web/forget-device" and method == "POST":
+            return self.handle_forget_device()
         if path == "/api/currentUser" and method == "POST":
             return self.handle_current_user()
         if path == "/api/heartbeat" and method == "POST":

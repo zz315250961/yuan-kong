@@ -150,7 +150,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertIn("Path=/remote", cookie)
 
     def test_website_prefix_keeps_native_api_routes_available(self):
-        for path in ("/remote", "/remote/", "/remote/manage", "/remote/assets/app.js"):
+        for path in ("/remote", "/remote/", "/remote/manage", "/remote/assets/control.js", "/remote/assets/app-icon-192.png"):
             status, _, _ = self.request("GET", path)
             self.assertEqual(status, 200, path)
         status, _, raw = self.request("GET", "/remote/api/health")
@@ -267,7 +267,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(json.loads(unauth_raw), {})
         self.assertEqual(self.request("POST", "/api/heartbeat", payload,
                                       {"Authorization": "Bearer invalid-token"})[0], 401)
-        self.assertEqual(self.request("POST", "/api/sysinfo", payload)[0], 404)
+        self.assertEqual(self.request("POST", "/api/sysinfo", payload)[0], 200)
         self.assertEqual(self.request("POST", "/api/heartbeat", payload, other)[0], 200)
         status, _, raw = self.request("GET", "/api/peers", headers=owner)
         owner_rows = json.loads(raw)["data"]
@@ -275,7 +275,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(len(owner_rows), 1)
         self.assertEqual(owner_rows[0]["id"], "111111111")
         self.assertEqual(owner_rows[0]["info"]["device_name"], "owner@example.test")
-        self.assertIsNone(owner_rows[0]["status"])
+        self.assertEqual(owner_rows[0]["status"], 1)
         self.assertTrue(owner_rows[0]["can_connect"])
         self.assertEqual(self.request("POST", "/api/heartbeat", {"id": "", "uuid": "private-install"}, owner)[0], 200)
         self.assertEqual(json.loads(self.request("GET", "/api/peers", headers=owner)[2])["data"][0]["id"], "111111111")
@@ -360,8 +360,11 @@ class ApiTestCase(unittest.TestCase):
             ("/", "text/html"),
             ("/manage", "text/html"),
             ("/assets/site.css", "text/css"),
-            ("/assets/app.css", "text/css"),
-            ("/assets/app.js", "text/javascript"),
+            ("/assets/control.css", "text/css"),
+            ("/assets/control.js", "text/javascript"),
+            ("/assets/protocol.js", "text/javascript"),
+            ("/assets/codec.js", "text/javascript"),
+            ("/assets/app-icon-192.png", "image/png"),
             ("/assets/app-icon.png", "image/png"),
         ):
             status, headers, raw = self.request("GET", path)
@@ -384,27 +387,129 @@ class ApiTestCase(unittest.TestCase):
 
     def test_web_bundle_contains_required_account_and_device_contracts(self):
         _, _, html = self.request("GET", "/manage")
-        _, _, js = self.request("GET", "/assets/app.js")
+        _, _, js = self.request("GET", "/assets/control.js")
         html = html.decode("utf-8")
         js = js.decode("utf-8")
         for marker in (
             "login-form",
             "register-form",
             "reset-form",
-            "change-email-form",
-            "device-list",
+            "profile-form",
+            "device-grid",
+            "login-remember",
+            'autocomplete="username"',
+            'autocomplete="current-password"',
+            "hub-quick-login",
+            "dialog-quick-login",
+            "profile-forget",
         ):
             self.assertIn(marker, html)
         for endpoint in (
             "/api/web/login",
+            "/api/web/quick-login",
+            "/api/web/remembered",
+            "/api/web/forget-device",
             "/api/web/register",
             "/api/web/logout",
             "/api/peers",
-            "/api/change-email",
         ):
             self.assertIn(endpoint, js)
-        self.assertNotIn("localStorage", js)
-        self.assertNotIn("sessionStorage", js)
+        # Never persist passwords or bearer tokens in browser storage.
+        self.assertNotIn("access_token", js)
+
+    def test_persistent_cookies_sliding_renewal_and_quick_login(self):
+        self.seed_user("stay@example.test", "secret1")
+        origin = f"http://127.0.0.1:{self.port}"
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        conn.request(
+            "POST",
+            "/remote/api/web/login",
+            body=json.dumps({"username": "stay@example.test", "password": "secret1", "remember_device": True}),
+            headers={"Content-Type": "application/json", "Origin": origin},
+        )
+        resp = conn.getresponse()
+        resp.read()
+        set_cookies = resp.msg.get_all("Set-Cookie") or []
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(set_cookies), 2)
+        rem_cookie = next(c for c in set_cookies if c.startswith("linkremote_remember="))
+        ses_cookie = next(c for c in set_cookies if c.startswith("linkremote_session="))
+        for c in (rem_cookie, ses_cookie):
+            self.assertIn(f"Max-Age={app.COOKIE_MAX_AGE}", c)
+            self.assertIn("Expires=", c)
+            self.assertIn("HttpOnly", c)
+            self.assertIn("Path=/remote", c)
+
+        rem_kv = rem_cookie.split(";", 1)[0]
+        ses_kv = ses_cookie.split(";", 1)[0]
+
+        # Sliding renewal on /remote/api/currentUser re-issues persistent cookie.
+        conn2 = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        conn2.request("POST", "/remote/api/currentUser", body="{}", headers={
+            "Content-Type": "application/json", "Origin": origin, "Cookie": ses_kv,
+        })
+        resp2 = conn2.getresponse()
+        resp2.read()
+        renew_cookie = resp2.msg.get("Set-Cookie") or ""
+        conn2.close()
+        self.assertEqual(resp2.status, 200)
+        self.assertIn(f"Max-Age={app.COOKIE_MAX_AGE}", renew_cookie)
+
+        # Normal logout keeps remembered device token so user can quick-login next time.
+        status, _, _ = self.request("POST", "/remote/api/web/logout", {"forget_device": False}, {
+            "Origin": origin, "Cookie": f"{ses_kv}; {rem_kv}",
+        })
+        self.assertEqual(status, 200)
+        status, _, raw = self.request("GET", "/remote/api/web/remembered", headers={"Cookie": rem_kv})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["remembered"]["email"], "stay@example.test")
+
+        # Quick login rotates remember token and issues fresh session cookie.
+        conn3 = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        conn3.request("POST", "/remote/api/web/quick-login", body="{}", headers={
+            "Content-Type": "application/json", "Origin": origin, "Cookie": rem_kv,
+        })
+        resp3 = conn3.getresponse()
+        body3 = json.loads(resp3.read())
+        cookies3 = resp3.msg.get_all("Set-Cookie") or []
+        conn3.close()
+        self.assertEqual(resp3.status, 200)
+        self.assertEqual(body3["user"]["email"], "stay@example.test")
+        new_rem_kv = next(c for c in cookies3 if c.startswith("linkremote_remember=")).split(";", 1)[0]
+        self.assertNotEqual(new_rem_kv, rem_kv)
+        # Replaying old remember token fails.
+        self.assertEqual(self.request("POST", "/remote/api/web/quick-login", {}, {
+            "Origin": origin, "Cookie": rem_kv,
+        })[0], 401)
+
+        # Password reset revokes remembered device token immediately.
+        self.seed_verification_code("stay@example.test", "654321", "reset")
+        self.assertEqual(self.request("POST", "/api/reset-password", {
+            "email": "stay@example.test", "code": "654321", "password": "new-password-2",
+        })[0], 200)
+        self.assertEqual(self.request("POST", "/remote/api/web/quick-login", {}, {
+            "Origin": origin, "Cookie": new_rem_kv,
+        })[0], 401)
+
+        # Explicit forget_device logout clears remember token.
+        status, headers, _ = self.request("POST", "/remote/api/web/login", {
+            "username": "stay@example.test", "password": "new-password-2", "remember_device": True,
+        }, {"Origin": origin})
+        self.assertEqual(status, 200)
+        conn4 = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        conn4.request("POST", "/remote/api/web/login", body=json.dumps({
+            "username": "stay@example.test", "password": "new-password-2", "remember_device": True,
+        }), headers={"Content-Type": "application/json", "Origin": origin})
+        r4 = conn4.getresponse(); r4.read(); c4 = r4.msg.get_all("Set-Cookie") or []; conn4.close()
+        rem4 = next(c for c in c4 if c.startswith("linkremote_remember=")).split(";", 1)[0]
+        ses4 = next(c for c in c4 if c.startswith("linkremote_session=")).split(";", 1)[0]
+        status, _, _ = self.request("POST", "/remote/api/web/logout", {"forget_device": True}, {
+            "Origin": origin, "Cookie": f"{ses4}; {rem4}",
+        })
+        self.assertEqual(status, 200)
+        status, _, raw = self.request("GET", "/remote/api/web/remembered", headers={"Cookie": rem4})
+        self.assertIsNone(json.loads(raw)["remembered"])
 
     def test_password_reset_invalidates_every_session_and_accepts_new_password(self):
         old_token, user_id = self.seed_session("owner@example.test")
