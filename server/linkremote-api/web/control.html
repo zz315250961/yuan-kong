@@ -13,9 +13,9 @@
   <link rel="manifest" href="/remote/manifest.webmanifest">
   <link rel="icon" href="/remote/assets/app-icon-192.png">
   <link rel="apple-touch-icon" href="/remote/assets/app-icon-192.png">
-  <link rel="stylesheet" href="/remote/assets/control.css?v=20261226b">
+  <link rel="stylesheet" href="/remote/assets/control.css?v=20261226c">
   <script src="/remote/assets/tweetnacl.min.js"></script>
-  <script type="module" src="/remote/assets/control.js?v=20261226b"></script>
+  <script type="module" src="/remote/assets/control.js?v=20261226c"></script>
 </head>
 <body>
   <!-- Single-page unified Hub: Device list + Quick connect + Account -->
@@ -102,10 +102,11 @@
       <div id="touch-ripple" class="touch-ripple" hidden aria-hidden="true"></div>
     </div>
 
-    <!-- Transparent WebKit-focusable direct IME input: opens iOS soft keyboard & streams straight to PC -->
-    <input id="direct-ime" class="direct-ime" type="text"
-           autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"
-           enterkeyhint="enter" inputmode="text" aria-label="直接输入到远程电脑">
+    <!-- Transparent WebKit-focusable textarea: opens iOS soft keyboard without AutoFill Contacts bar & streams straight to PC -->
+    <textarea id="direct-ime" class="direct-ime" rows="1" name="lr-key-stream"
+              autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"
+              data-lpignore="true" aria-autocomplete="none"
+              enterkeyhint="enter" inputmode="text" aria-label="直接输入到远程电脑"></textarea>
 
     <div id="session-overlay" class="session-overlay" hidden>
       <div class="overlay-card">
@@ -229,8 +230,10 @@
           <button class="key-chip" type="button" data-key="End">End</button>
           <button class="key-chip" type="button" data-key="CtrlAltDel">CAD</button>
         </div>
-        <button id="btn-ime-done" class="key-chip key-done" type="button" hidden>收起</button>
+        <button id="btn-ime-done" class="key-chip key-done" type="button" title="仅收起快捷键栏，保留键盘继续输入" hidden>收起</button>
       </div>
+      <!-- Tiny re-expand pill shown above keyboard when shortcut bar is collapsed (keeps keyboard open!) -->
+      <button id="btn-kb-shortcuts-expand" class="kb-expand-pill" type="button" title="展开快捷键栏" hidden>快捷</button>
     </div>
   </section>
 

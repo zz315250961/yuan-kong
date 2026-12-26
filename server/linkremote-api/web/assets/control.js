@@ -33,8 +33,8 @@ import {
   encodePunchHoleRequest,
   encodeRequestRelay,
   encodeTestDelay,
-} from './protocol.js?v=20261226b';
-import { VideoRenderer, detectSupportedCodecs } from './codec.js?v=20261226b';
+} from './protocol.js?v=20261226c';
+import { VideoRenderer, detectSupportedCodecs } from './codec.js?v=20261226c';
 
 const RS_PUB_KEY_B64 = 'POeMIX6duM6t5p1AiisDAtnNl1Kgu0k2iuseDwLFeDA=';
 const SAME_ACCOUNT_PREFIX = new TextEncoder().encode('LR_SAME_ACCT_V1:');
@@ -111,6 +111,7 @@ const els = {
   imeCloseBtn: $('#ime-close-btn'),
   shortcutBar: $('#shortcut-bar'),
   btnImeDone: $('#btn-ime-done'),
+  btnKbShortcutsExpand: $('#btn-kb-shortcuts-expand'),
   hubRefreshBtn: $('#hub-refresh-btn'),
   hubAuthBtn: $('#hub-auth-btn'),
   ctaLoginBtn: $('#cta-login-btn'),
@@ -370,6 +371,7 @@ class WebRemoteController {
       : (this.isMobile ? 'trackpad' : 'touch');
     this.mousePodVisible = readStorage('lr_mouse_pod', this.isMobile ? '1' : '0') === '1';
     this.shortcutsPinned = false;
+    this.kbShortcutsCollapsed = readStorage('lr_kb_sc_collapsed', '0') === '1';
     this.directImeOpen = false;
     this.hudHidden = false;
     this._hudIdleTimer = null;
@@ -519,10 +521,43 @@ class WebRemoteController {
   }
 
   _syncShortcutVisibility() {
-    const show = (this.shortcutsPinned || this.directImeOpen) && !this.hudHidden;
-    els.shortcutBar.hidden = !show;
+    const showBar = !this.hudHidden && (this.shortcutsPinned || (this.directImeOpen && !this.kbShortcutsCollapsed));
+    const showExpandPill = !this.hudHidden && this.directImeOpen && this.kbShortcutsCollapsed && !this.shortcutsPinned;
+    els.shortcutBar.hidden = !showBar;
     els.btnImeDone.hidden = !this.directImeOpen;
+    if (els.btnKbShortcutsExpand) els.btnKbShortcutsExpand.hidden = !showExpandPill;
     els.btnShortcuts.classList.toggle('active', this.shortcutsPinned);
+    this._syncDockInset();
+  }
+
+  _syncDockInset() {
+    // Reserve exact height of shortcut bar / draft bar so the remote screen & cursor are NEVER covered!
+    let dockH = 0;
+    if (!this.hudHidden && (!els.shortcutBar.hidden || !els.imeBar.hidden)) {
+      dockH = els.bottomDock.offsetHeight + 4;
+    }
+    els.sessionScreen.style.setProperty('--dock-h', `${dockH}px`);
+    if (this.loggedIn) {
+      if (this.fitMode) {
+        this._applyFitTransform();
+      } else {
+        this._clampAndApplyTransform();
+        if (this.directImeOpen) this._ensureCursorVisible();
+      }
+    }
+  }
+
+  _ensureCursorVisible() {
+    const vh = els.viewport.clientHeight || window.innerHeight;
+    const { sy } = this._cursorScreenPos();
+    const margin = 28;
+    if (sy > vh - margin) {
+      this.offsetY -= (sy - (vh - margin));
+      this._clampAndApplyTransform();
+    } else if (sy < 44) {
+      this.offsetY += (44 - sy);
+      this._clampAndApplyTransform();
+    }
   }
 
   _seedDirectIme() {
@@ -563,6 +598,7 @@ class WebRemoteController {
     }
     els.imeBar.hidden = true;
     els.btnDraftIme?.classList.remove('active');
+    this._syncDockInset();
     this._syncVisualViewport();
   }
 
@@ -573,10 +609,14 @@ class WebRemoteController {
     const kbOpen = vv ? (window.innerHeight - vv.height > 120) : false;
     els.sessionScreen.style.setProperty('--vv-height', `${h}px`);
     els.sessionScreen.style.setProperty('--vv-top', `${t}px`);
+    // Also ensure viewport dock inset updates after keyboard opens/resizes
     els.sessionScreen.style.setProperty('--kb-safe-bottom', kbOpen ? '0px' : 'var(--safe-bottom)');
     if (this.loggedIn) {
       if (this.fitMode) this._applyFitTransform();
-      else this._clampAndApplyTransform();
+      else {
+        this._clampAndApplyTransform();
+        if (this.directImeOpen || kbOpen) this._ensureCursorVisible();
+      }
       if (!els.mousePod.hidden) this._restoreMousePodPosition();
     }
   }
@@ -746,7 +786,34 @@ class WebRemoteController {
         this._openDirectIme();
       }
     });
-    els.btnImeDone.addEventListener('click', () => this._closeDirectIme());
+    // "收起" ONLY collapses the shortcut bar while KEEPING the iPhone soft keyboard open!
+    // (Use the top `键` button or iOS keyboard `✓` to dismiss the keyboard itself.)
+    els.btnImeDone.addEventListener('pointerdown', (e) => {
+      if (this.directImeOpen) e.preventDefault();
+    });
+    els.btnImeDone.addEventListener('click', () => {
+      this.kbShortcutsCollapsed = true;
+      this.shortcutsPinned = false;
+      writeStorage('lr_kb_sc_collapsed', '1');
+      this._syncShortcutVisibility();
+      if (this.directImeOpen && document.activeElement !== els.directIme) {
+        els.directIme.focus({ preventScroll: true });
+        this._seedDirectIme();
+      }
+      toast('已收起快捷栏，可继续打字；点右下「快捷」展开', 1400);
+    });
+    els.btnKbShortcutsExpand?.addEventListener('pointerdown', (e) => {
+      if (this.directImeOpen) e.preventDefault();
+    });
+    els.btnKbShortcutsExpand?.addEventListener('click', () => {
+      this.kbShortcutsCollapsed = false;
+      writeStorage('lr_kb_sc_collapsed', '0');
+      this._syncShortcutVisibility();
+      if (this.directImeOpen && document.activeElement !== els.directIme) {
+        els.directIme.focus({ preventScroll: true });
+        this._seedDirectIme();
+      }
+    });
 
     // Optional Draft IME box (inside More menu, fallback for exotic IMEs)
     els.btnDraftIme.addEventListener('click', () => {
@@ -755,6 +822,7 @@ class WebRemoteController {
       els.imeBar.hidden = false;
       els.btnDraftIme.classList.add('active');
       els.imeInput.focus({ preventScroll: true });
+      this._syncDockInset();
       this._syncVisualViewport();
     });
     els.imeBar.addEventListener('submit', (e) => {
@@ -1268,10 +1336,10 @@ class WebRemoteController {
     els.hubRefreshBtn.addEventListener('click', () => this._loadHubDevices(false));
     els.hubSearch.addEventListener('input', () => this._renderHub());
 
-    // Keep iOS soft keyboard open when tapping shortcut chips
+    // Keep iOS soft keyboard open when tapping shortcut chips or collapse button
     els.shortcutBar.addEventListener('pointerdown', (e) => {
       const btn = e.target.closest('button');
-      if (btn && btn !== els.btnImeDone && this.directImeOpen) {
+      if (btn && this.directImeOpen) {
         e.preventDefault();
       }
     });

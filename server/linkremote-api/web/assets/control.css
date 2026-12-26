@@ -638,7 +638,7 @@ input:focus, select:focus, textarea:focus {
   cursor: pointer;
 }
 
-/* Transparent WebKit-focusable direct IME input (NO visible box on platform!) */
+/* Transparent WebKit-focusable direct IME textarea (NO visible box, NO iOS AutoFill Contacts bar!) */
 .direct-ime {
   position: fixed;
   left: 0;
@@ -649,6 +649,8 @@ input:focus, select:focus, textarea:focus {
   margin: 0;
   border: 0;
   outline: none;
+  resize: none;
+  overflow: hidden;
   background: transparent;
   color: transparent;
   caret-color: transparent;
@@ -761,7 +763,10 @@ input:focus, select:focus, textarea:focus {
 
 .viewport {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: var(--dock-h, 0px);
   overflow: hidden;
   background: #05070b;
   touch-action: none;
@@ -1016,17 +1021,37 @@ input:focus, select:focus, textarea:focus {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(6px + var(--kb-safe-bottom, var(--safe-bottom)));
+  bottom: calc(2px + var(--kb-safe-bottom, var(--safe-bottom)));
   z-index: 30;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  padding: 0 calc(8px + var(--safe-right)) 0 calc(8px + var(--safe-left));
+  align-items: flex-end;
+  gap: 4px;
+  padding: 0 calc(6px + var(--safe-right)) 0 calc(6px + var(--safe-left));
   pointer-events: none;
 }
 .bottom-dock > * {
   pointer-events: auto;
+}
+.bottom-dock .shortcut-bar,
+.bottom-dock .ime-bar {
+  align-self: center;
+}
+
+.kb-expand-pill {
+  height: 24px;
+  padding: 0 10px;
+  margin-bottom: 2px;
+  border-radius: 999px;
+  border: 1px solid rgba(96, 165, 250, 0.42);
+  background: rgba(13, 19, 32, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: rgba(219, 234, 254, 0.94);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
 }
 
 .key-chip.key-done {
@@ -1114,18 +1139,18 @@ input:focus, select:focus, textarea:focus {
 .shortcut-bar {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   max-width: 100%;
-  padding: 4px 6px;
-  border-radius: 13px;
-  background: rgba(13, 19, 32, 0.88);
+  padding: 3px 5px;
+  border-radius: 11px;
+  background: rgba(13, 19, 32, 0.9);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
 .shortcut-scroll {
   display: flex;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   flex: 1 1 auto;
   overflow-x: auto;
@@ -1137,13 +1162,13 @@ input:focus, select:focus, textarea:focus {
 
 .key-chip {
   flex: 0 0 auto;
-  min-height: 34px;
-  padding: 6px 11px;
-  border-radius: 8px;
+  min-height: 28px;
+  padding: 4px 9px;
+  border-radius: 7px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.08);
   color: #f3f6fb;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
