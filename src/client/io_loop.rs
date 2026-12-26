@@ -277,8 +277,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 let _keep_it = client::hc_connection(feedback, rendezvous_server, token).await;
                 let mut last_recv_time = Instant::now();
                 let mut last_keepalive_sent = Instant::now();
-                const CLIENT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
-                const CLIENT_NO_DATA_TIMEOUT: Duration = Duration::from_secs(45);
+                const CLIENT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(6);
+                const CLIENT_NO_DATA_TIMEOUT: Duration = Duration::from_secs(30);
 
                 loop {
                     tokio::select! {
@@ -339,6 +339,12 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            if !self.handler.is_restarting_remote_device()
+                                && last_recv_time.elapsed() >= CLIENT_NO_DATA_TIMEOUT
+                            {
+                                self.handler.msgbox("error", "Connection Error", "Timeout", "");
+                                break;
+                            }
                             if self.handler.is_default()
                                 && last_keepalive_sent.elapsed() >= CLIENT_KEEPALIVE_INTERVAL
                             {

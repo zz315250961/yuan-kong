@@ -949,10 +949,10 @@ pub fn base_bitrate(width: u32, height: u32) -> u32 {
         (1600, 900, 2100),   // HD+, 1440k pixels
         (1920, 1080, 2800),  // 1080p, 2073k pixels
         (2048, 1080, 3000),  // 2K DCI, 2211k pixels
-        (2560, 1440, 4200),  // 2K QHD, 3686k pixels
-        (3440, 1440, 5400),  // UWQHD, 4953k pixels
-        (3840, 2160, 7000),  // 4K UHD, 8294k pixels
-        (7680, 4320, 14000), // 8K UHD, 33177k pixels
+        (2560, 1440, 3400),  // 2K QHD, 3686k pixels (relay-friendly baseline)
+        (3440, 1440, 4200),  // UWQHD, 4953k pixels
+        (3840, 2160, 5200),  // 4K UHD, 8294k pixels
+        (7680, 4320, 10400), // 8K UHD, 33177k pixels
     ];
     let pixels = width * height;
 

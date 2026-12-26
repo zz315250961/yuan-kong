@@ -400,14 +400,14 @@ impl VideoQoS {
         let current_ratio = self.ratio;
         let current_bitrate = self.bitrate();
 
-        // Calculate minimum ratio for high resolution (1Mbps baseline for Balanced, 2Mbps for Best)
+        // Calculate minimum ratio for high resolution (1Mbps baseline for Balanced, 1.2Mbps for Best)
         let ratio_1mbps = if current_bitrate > 0 {
             Some((current_ratio * 1000.0 / current_bitrate as f32).max(BR_MIN_HIGH_RESOLUTION))
         } else {
             None
         };
-        let ratio_2mbps = if current_bitrate > 0 {
-            Some((current_ratio * 2000.0 / current_bitrate as f32).max(BR_MIN_HIGH_RESOLUTION))
+        let ratio_1200kbps = if current_bitrate > 0 {
+            Some((current_ratio * 1200.0 / current_bitrate as f32).max(BR_MIN_HIGH_RESOLUTION))
         } else {
             None
         };
@@ -422,11 +422,11 @@ impl VideoQoS {
         // Set minimum ratio based on quality mode
         let min = match target_quality {
             Quality::Best => {
-                // For Best quality, keep at least ~2Mbps on high-resolution displays so text stays sharp
-                let mut min = BR_BEST / 1.8;
-                if let Some(ratio_2mbps) = ratio_2mbps {
-                    if min > ratio_2mbps {
-                        min = ratio_2mbps;
+                // Keep at least ~1.2Mbps on high-res links while allowing congested relays to drain without freezing
+                let mut min = BR_BEST / 2.2;
+                if let Some(ratio_1200kbps) = ratio_1200kbps {
+                    if min > ratio_1200kbps {
+                        min = ratio_1200kbps;
                     }
                 }
                 min.max(BR_MIN)
@@ -663,14 +663,14 @@ mod tests {
         // With a 500kbps recovery cap (vs old 150kbps), 4000kbps recovers +12.5% instead of +3.75%.
         assert!(qos.ratio() > 1.10);
 
-        // Under severe congestion at 1080p, Best quality holds ~2Mbps floor instead of collapsing to 1Mbps.
+        // Under severe congestion, Best quality holds ~1.2Mbps floor so relays can still drain smoothly.
         qos.ratio = 0.9;
-        qos.store_bitrate(2_520);
+        qos.store_bitrate(1_620);
         if let Some(user) = qos.users.get_mut(&7) {
             user.delay.delay_history = VecDeque::from([600, 600]);
         }
         qos.adjust_ratio(true);
-        let expected_2mbps_ratio = 0.9 * 2000.0 / 2520.0;
-        assert!((qos.ratio() - expected_2mbps_ratio).abs() < 0.01);
+        let expected_floor_ratio = 0.9 * 1200.0 / 1620.0;
+        assert!((qos.ratio() - expected_floor_ratio).abs() < 0.01);
     }
 }
