@@ -394,12 +394,29 @@ export function encodeMiscRefreshVideo() {
 }
 
 export function encodeMiscSwitchDisplay(display, width = 0, height = 0) {
+  // message SwitchDisplay: display=1, x=2 (sint32), y=3 (sint32), width=4 (int32), height=5 (int32)
   const sd = new Writer()
     .varintFieldAlways(1, display)
-    .varintField(2, width)
-    .varintField(3, height)
+    .varintField(4, width)
+    .varintField(5, height)
     .finish();
   const misc = new Writer().msgField(5, sd).finish();
+  return new Writer().msgField(19, misc).finish();
+}
+
+export function encodeMiscCaptureDisplaysSet(displays) {
+  // message CaptureDisplays: add=1, sub=2, set=3 (repeated int32)
+  const cd = new Writer();
+  for (const d of displays) {
+    cd.varintFieldAlways(3, d);
+  }
+  const misc = new Writer().msgField(30, cd.finish()).finish();
+  return new Writer().msgField(19, misc).finish();
+}
+
+export function encodeMiscRefreshVideoDisplay(display) {
+  // Misc.refresh_video_display = 31 (int32)
+  const misc = new Writer().varintFieldAlways(31, display).finish();
   return new Writer().msgField(19, misc).finish();
 }
 

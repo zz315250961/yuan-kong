@@ -24,8 +24,10 @@ import {
   encodeClipboardText,
   encodeKeyEvent,
   encodeLoginRequest,
+  encodeMiscCaptureDisplaysSet,
   encodeMiscOption,
   encodeMiscRefreshVideo,
+  encodeMiscRefreshVideoDisplay,
   encodeMiscSwitchDisplay,
   encodeMouseEvent,
   encodeOptionMessage,
@@ -33,8 +35,8 @@ import {
   encodePunchHoleRequest,
   encodeRequestRelay,
   encodeTestDelay,
-} from './protocol.js?v=20261226d';
-import { VideoRenderer, detectSupportedCodecs } from './codec.js?v=20261226d';
+} from './protocol.js?v=20261231a';
+import { VideoRenderer, detectSupportedCodecs } from './codec.js?v=20261231a';
 
 const RS_PUB_KEY_B64 = 'POeMIX6duM6t5p1AiisDAtnNl1Kgu0k2iuseDwLFeDA=';
 const SAME_ACCOUNT_PREFIX = new TextEncoder().encode('LR_SAME_ACCT_V1:');
@@ -358,6 +360,7 @@ class WebRemoteController {
 
     this.displays = [];
     this.currentDisplay = 0;
+    this.lastSwitchAt = 0;
     this.displayOriginX = 0;
     this.displayOriginY = 0;
     this.displayWidth = 1920;
@@ -1042,6 +1045,7 @@ class WebRemoteController {
       if (this.displays.length <= 1) return;
       const next = (this.currentDisplay + 1) % this.displays.length;
       this.currentDisplay = next;
+      this.lastSwitchAt = Date.now();
       const d = this.displays[next];
       this.displayOriginX = d.x || 0;
       this.displayOriginY = d.y || 0;
@@ -1049,12 +1053,17 @@ class WebRemoteController {
       this.displayHeight = d.height || this.displayHeight;
       this.cursorX = this.displayOriginX + this.displayWidth / 2;
       this.cursorY = this.displayOriginY + this.displayHeight / 2;
-      els.btnDisplay.textContent = `屏幕 ${next + 1}`;
-      this.sendProto(encodeMiscSwitchDisplay(next, d.width, d.height));
+      els.btnDisplay.textContent = `屏幕 ${next + 1}/${this.displays.length}`;
+      // Do NOT pass display width/height to SwitchDisplay (triggers host resolution change).
+      // Send CaptureDisplays { set: [next] } immediately because LinkRemote 1.0.x maps to
+      // multi_ui_session protocol (>=1.2.4), where SwitchDisplay alone keeps old monitor subscribed!
+      this.sendProto(encodeMiscSwitchDisplay(next, 0, 0));
+      this.sendProto(encodeMiscCaptureDisplaysSet([next]));
+      this.sendProto(encodeMiscRefreshVideoDisplay(next));
       this.renderer?.reset();
       if (this.fitMode) this._applyFitTransform();
       else this._clampAndApplyTransform();
-      toast(`已切换到屏幕 ${next + 1}`);
+      toast(`已切换到屏幕 ${next + 1}/${this.displays.length}`);
     });
 
     els.btnClipboard.addEventListener('click', () => {
@@ -2476,6 +2485,10 @@ class WebRemoteController {
     }
 
     if (msg.type === 'video_frame' && msg.codec && msg.frames?.length) {
+      // Drop stray/in-flight frames from non-active monitors so dual-screen never flickers.
+      if (this.displays.length > 1 && typeof msg.display === 'number' && msg.display !== this.currentDisplay) {
+        return;
+      }
       this.lastFrameAt = Date.now();
       for (const f of msg.frames) {
         this.renderer?.pushFrame(msg.codec, f.data, f.key, f.pts);
@@ -2500,12 +2513,24 @@ class WebRemoteController {
     if (msg.type === 'misc') {
       if (msg.switchDisplay && msg.switchDisplay.width > 0 && msg.switchDisplay.height > 0) {
         const sd = msg.switchDisplay;
-        this.currentDisplay = sd.display || 0;
+        const nextIdx = sd.display || 0;
+        // Ignore stale host SwitchDisplay echo briefly after a user-initiated switch.
+        if (nextIdx !== this.currentDisplay && Date.now() - this.lastSwitchAt < 1500) {
+          return;
+        }
+        const changed = nextIdx !== this.currentDisplay;
+        this.currentDisplay = nextIdx;
         this.displayOriginX = sd.x || 0;
         this.displayOriginY = sd.y || 0;
         this.displayWidth = sd.width;
         this.displayHeight = sd.height;
-        els.btnDisplay.textContent = `屏幕 ${this.currentDisplay + 1}`;
+        els.btnDisplay.textContent = this.displays.length > 1
+          ? `屏幕 ${this.currentDisplay + 1}/${this.displays.length}`
+          : `屏幕 ${this.currentDisplay + 1}`;
+        if (changed) {
+          this.sendProto(encodeMiscCaptureDisplaysSet([nextIdx]));
+          this.renderer?.reset();
+        }
         if (this.fitMode) this._applyFitTransform();
         else this._clampAndApplyTransform();
       }
@@ -2528,7 +2553,9 @@ class WebRemoteController {
       this.cursorY = this.displayOriginY + d.height / 2;
     }
     els.btnDisplay.hidden = this.displays.length <= 1;
-    els.btnDisplay.textContent = `屏幕 ${this.currentDisplay + 1}`;
+    els.btnDisplay.textContent = this.displays.length > 1
+      ? `屏幕 ${this.currentDisplay + 1}/${this.displays.length}`
+      : `屏幕 ${this.currentDisplay + 1}`;
     this._updateCursorVisual();
   }
 
