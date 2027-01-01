@@ -13,9 +13,10 @@
   <link rel="manifest" href="/remote/manifest.webmanifest">
   <link rel="icon" href="/remote/assets/app-icon-192.png">
   <link rel="apple-touch-icon" href="/remote/assets/app-icon-192.png">
-  <link rel="stylesheet" href="/remote/assets/control.css?v=20261231a">
+  <link rel="stylesheet" href="/remote/assets/control.css?v=20270101a">
   <script src="/remote/assets/tweetnacl.min.js"></script>
-  <script type="module" src="/remote/assets/control.js?v=20261231a"></script>
+  <script src="/remote/assets/fzstd.umd.js"></script>
+  <script type="module" src="/remote/assets/control.js?v=20270101a"></script>
 </head>
 <body>
   <!-- Single-page unified Hub: Device list + Quick connect + Account -->
@@ -119,6 +120,7 @@
       </div>
     </div>
     <div id="session-toast" class="session-toast" hidden></div>
+    <button id="clip-pill" class="clip-pill" type="button" hidden>📋 已收到远程内容 · 点此复制</button>
 
     <!-- Tiny corner restore dot shown only when user explicitly hides HUD -->
     <button id="tb-toggle" class="tb-toggle" type="button" hidden title="显示工具栏" aria-label="显示工具栏">⋯</button>
@@ -414,13 +416,19 @@
   </dialog>
 
   <dialog id="clipboard-dialog" class="ctrl-dialog">
-    <h2>同步剪贴板到远程电脑</h2>
+    <h2>剪贴板双向同步</h2>
+    <p id="clipboard-remote-status" class="dialog-note">可在电脑与手机/其他应用间双向复制粘贴文本。</p>
+    <div class="clip-quick-row">
+      <button id="clipboard-read-local" class="btn btn-ghost btn-sm" type="button">读取本机剪贴板</button>
+      <button id="clipboard-copy-remote" class="btn btn-ghost btn-sm" type="button" disabled>复制电脑内容</button>
+    </div>
     <div class="field">
       <textarea id="clipboard-text" rows="5" placeholder="粘贴或输入要发送到远程电脑的文本…"></textarea>
     </div>
     <div class="dialog-actions">
       <button id="clipboard-close" class="btn" type="button">关闭</button>
-      <button id="clipboard-send" class="btn btn-primary btn-auto" type="button">发送文本</button>
+      <button id="clipboard-send" class="btn btn-ghost btn-auto" type="button">仅发送</button>
+      <button id="clipboard-send-paste" class="btn btn-primary btn-auto" type="button">发送并粘贴</button>
     </div>
   </dialog>
 </body>

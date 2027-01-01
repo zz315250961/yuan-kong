@@ -129,6 +129,11 @@ STATIC_FILES = {
         "text/javascript; charset=utf-8",
         "public, max-age=86400",
     ),
+    "/assets/fzstd.umd.js": (
+        "assets/fzstd.umd.js",
+        "text/javascript; charset=utf-8",
+        "public, max-age=86400",
+    ),
     "/assets/app-icon.png": (
         "assets/app-icon.png",
         "image/png",

@@ -35,8 +35,8 @@ import {
   encodePunchHoleRequest,
   encodeRequestRelay,
   encodeTestDelay,
-} from './protocol.js?v=20261231a';
-import { VideoRenderer, detectSupportedCodecs } from './codec.js?v=20261231a';
+} from './protocol.js?v=20270101a';
+import { VideoRenderer, detectSupportedCodecs } from './codec.js?v=20270101a';
 
 const RS_PUB_KEY_B64 = 'POeMIX6duM6t5p1AiisDAtnNl1Kgu0k2iuseDwLFeDA=';
 const SAME_ACCOUNT_PREFIX = new TextEncoder().encode('LR_SAME_ACCT_V1:');
@@ -73,6 +73,7 @@ const els = {
   btnOverlayReconnect: $('#btn-overlay-reconnect'),
   btnOverlayBack: $('#btn-overlay-back'),
   toast: $('#session-toast'),
+  clipPill: $('#clip-pill'),
   toolbar: $('#toolbar'),
   tbToggle: $('#tb-toggle'),
   tbStat: $('#tb-stat'),
@@ -179,9 +180,13 @@ const els = {
   dialogPassword: $('#dialog-password'),
   passwordCancel: $('#password-cancel'),
   clipboardDialog: $('#clipboard-dialog'),
+  clipboardRemoteStatus: $('#clipboard-remote-status'),
+  clipboardReadLocal: $('#clipboard-read-local'),
+  clipboardCopyRemote: $('#clipboard-copy-remote'),
   clipboardText: $('#clipboard-text'),
   clipboardClose: $('#clipboard-close'),
   clipboardSend: $('#clipboard-send'),
+  clipboardSendPaste: $('#clipboard-send-paste'),
 };
 
 function b64ToBytes(b64) {
@@ -385,6 +390,10 @@ class WebRemoteController {
     this._hudIdleTimer = null;
     this.stickyMods = new Set();
     this.dragLocked = false;
+    this.remoteClipboardText = '';
+    this.lastPushedClipText = '';
+    this.lastPushedClipAt = 0;
+    this._clipPillTimer = null;
 
     this.scale = 1;
     this.offsetX = 0;
@@ -1068,17 +1077,59 @@ class WebRemoteController {
 
     els.btnClipboard.addEventListener('click', () => {
       this._setMoreMenuOpen(false);
+      this._syncClipboardDialogUI();
       els.clipboardDialog.showModal();
       els.clipboardText.focus();
+    });
+    els.clipPill?.addEventListener('click', async () => {
+      if (!this.remoteClipboardText) return;
+      const ok = await copyTextSafe(this.remoteClipboardText);
+      els.clipPill.hidden = true;
+      toast(ok ? '已复制到本机剪贴板，可切到其他应用粘贴' : '复制失败，请点 ⋯ → 剪贴板手动复制', ok ? 1800 : 2200);
+    });
+    els.clipboardReadLocal?.addEventListener('click', async () => {
+      if (!navigator.clipboard?.readText) {
+        toast('请直接在文本框长按粘贴', 1600);
+        els.clipboardText.focus();
+        return;
+      }
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (txt) {
+          els.clipboardText.value = txt;
+          toast('已读取本机剪贴板', 1100);
+        } else {
+          toast('本机剪贴板为空', 1100);
+        }
+      } catch (_) {
+        toast('浏览器未允许自动读取，请在框内长按粘贴', 1800);
+        els.clipboardText.focus();
+      }
+    });
+    els.clipboardCopyRemote?.addEventListener('click', async () => {
+      if (!this.remoteClipboardText) return;
+      const ok = await copyTextSafe(this.remoteClipboardText);
+      toast(ok ? '已复制电脑剪贴板到本机' : '复制失败，请长按手动选择', 1600);
     });
     els.clipboardClose.addEventListener('click', () => els.clipboardDialog.close());
     els.clipboardSend.addEventListener('click', () => {
       const text = els.clipboardText.value;
       if (text) {
-        this.sendProto(encodeClipboardText(text));
-        toast('已发送到远程剪贴板');
+        this._pushClipboardToHost(text);
+        toast('已发送到远程剪贴板', 1300);
       }
       els.clipboardDialog.close();
+    });
+    els.clipboardSendPaste?.addEventListener('click', () => {
+      const text = els.clipboardText.value;
+      els.clipboardDialog.close();
+      if (text) {
+        this._pushClipboardToHost(text);
+        setTimeout(() => {
+          this.sendProto(encodeKeyEvent({ press: true, chr: 'v'.charCodeAt(0), modifiers: [ControlKey.Control] }));
+        }, 90);
+        toast('已同步并发送粘贴', 1200);
+      }
     });
 
     els.btnFullscreen.addEventListener('click', () => {
@@ -1447,6 +1498,8 @@ class WebRemoteController {
       } else if (combo === 'Alt+F4') {
         this.sendProto(encodeKeyEvent({ press: true, controlKey: ControlKey.F4, modifiers: [ControlKey.Alt] }));
         toast('已发送 Alt+F4', 900);
+      } else if (combo === 'Ctrl+V') {
+        this._syncLocalClipboardAndPaste();
       } else if (combo && combo.startsWith('Ctrl+')) {
         // Must use chr (field 4) so Windows triggers real Ctrl+key shortcut instead of KEYEVENTF_UNICODE.
         const ch = combo.slice(5).toLowerCase();
@@ -1847,9 +1900,28 @@ class WebRemoteController {
         return;
       }
       if (e.key.length === 1 && (e.ctrlKey || e.altKey || e.metaKey)) {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'v') {
+          e.preventDefault();
+          this._syncLocalClipboardAndPaste();
+          return;
+        }
         e.preventDefault();
         this.sendProto(encodeKeyEvent({ press: true, chr: e.key.toLowerCase().charCodeAt(0), modifiers }));
       }
+    });
+
+    document.addEventListener('paste', (e) => {
+      if (!this.loggedIn) return;
+      const ae = document.activeElement;
+      if (ae === els.clipboardText || ae === els.dialogPassword || ae === els.imeInput) return;
+      const text = e.clipboardData?.getData('text/plain') || '';
+      if (!text) return;
+      e.preventDefault();
+      this._pushClipboardToHost(text);
+      setTimeout(() => {
+        this.sendProto(encodeKeyEvent({ press: true, chr: 'v'.charCodeAt(0), modifiers: [ControlKey.Control] }));
+      }, 80);
+      toast('已跨应用同步并粘贴', 1100);
     });
 
     document.addEventListener('keydown', (e) => {
@@ -1871,6 +1943,11 @@ class WebRemoteController {
       }
 
       if (e.key.length === 1) {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'v') {
+          e.preventDefault();
+          this._syncLocalClipboardAndPaste();
+          return;
+        }
         e.preventDefault();
         const isHotkey = e.ctrlKey || e.altKey || e.metaKey;
         if (isHotkey) {
@@ -1880,6 +1957,108 @@ class WebRemoteController {
         }
       }
     });
+  }
+
+  _pushClipboardToHost(text) {
+    if (!text) return;
+    this.lastPushedClipText = text;
+    this.lastPushedClipAt = Date.now();
+    this.sendProto(encodeClipboardText(text));
+  }
+
+  async _syncLocalClipboardAndPaste() {
+    let synced = false;
+    let denied = false;
+    if (navigator.clipboard?.readText) {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          this._pushClipboardToHost(text);
+          synced = true;
+        }
+      } catch (_) {
+        denied = true;
+      }
+    } else {
+      denied = true;
+    }
+    if (synced) {
+      await new Promise((r) => setTimeout(r, 85));
+    }
+    this.sendProto(encodeKeyEvent({ press: true, chr: 'v'.charCodeAt(0), modifiers: [ControlKey.Control] }));
+    if (synced) {
+      toast('已同步本机内容并粘贴', 1100);
+    } else if (denied) {
+      toast('已发粘贴；跨应用粘贴请点 ⋯ → 剪贴板', 1800);
+    } else {
+      toast('已发送 Ctrl+V', 900);
+    }
+  }
+
+  _decodeClipboardText(cb) {
+    if (!cb || cb.format !== 0 || !cb.content || cb.content.length === 0) return '';
+    try {
+      let raw = cb.content;
+      if (cb.compress) {
+        if (!window.fzstd?.decompress) {
+          console.warn('[WebCtrl] fzstd missing, cannot decompress clipboard');
+          return '';
+        }
+        raw = window.fzstd.decompress(raw);
+      }
+      return new TextDecoder('utf-8', { fatal: false }).decode(raw);
+    } catch (err) {
+      console.warn('[WebCtrl] clipboard decode error:', err);
+      return '';
+    }
+  }
+
+  _syncClipboardDialogUI() {
+    if (els.clipboardCopyRemote) {
+      els.clipboardCopyRemote.disabled = !this.remoteClipboardText;
+    }
+    if (els.clipboardRemoteStatus) {
+      if (this.remoteClipboardText) {
+        const preview = this.remoteClipboardText.replace(/\s+/g, ' ').trim().slice(0, 36);
+        els.clipboardRemoteStatus.textContent = `电脑最新复制：${preview}${this.remoteClipboardText.length > 36 ? '…' : ''}`;
+      } else {
+        els.clipboardRemoteStatus.textContent = '可在电脑与手机/其他应用间双向复制粘贴文本。';
+      }
+    }
+  }
+
+  async _handleRemoteClipboard(text) {
+    if (!text) return;
+    // Ignore echo of the exact text we just sent to the remote PC within 2.5s.
+    if (text === this.lastPushedClipText && Date.now() - this.lastPushedClipAt < 2500) {
+      this.remoteClipboardText = text;
+      this._syncClipboardDialogUI();
+      return;
+    }
+    this.remoteClipboardText = text;
+    this._syncClipboardDialogUI();
+    if (!els.clipboardDialog.open && !els.clipboardText.value) {
+      els.clipboardText.value = text;
+    }
+    // Attempt automatic write (works on desktop Chrome/Edge when tab is focused).
+    let autoCopied = false;
+    if (navigator.clipboard?.writeText && document.hasFocus?.()) {
+      try {
+        await navigator.clipboard.writeText(text);
+        autoCopied = true;
+      } catch (_) {}
+    }
+    if (autoCopied) {
+      if (els.clipPill) els.clipPill.hidden = true;
+      toast('已同步电脑复制内容到本机', 1400);
+    } else if (els.clipPill && this.loggedIn) {
+      // iOS Safari blocks background clipboard writes; show crisp 1-tap pill inside user gesture.
+      const short = text.replace(/\s+/g, ' ').trim().slice(0, 14);
+      els.clipPill.textContent = `📋 复制「${short}${text.length > 14 ? '…' : ''}」到本机`;
+      els.clipPill.hidden = false;
+      clearTimeout(this._clipPillTimer);
+      this._clipPillTimer = setTimeout(() => { els.clipPill.hidden = true; }, 8000);
+    }
   }
 
   _sendText(text) {
@@ -2506,6 +2685,21 @@ class WebRemoteController {
           this.lastDelayMs = rtt;
           this._updateStatBadge();
         }
+      }
+      return;
+    }
+
+    if (msg.type === 'clipboard') {
+      const text = this._decodeClipboardText(msg);
+      if (text) this._handleRemoteClipboard(text);
+      return;
+    }
+
+    if (msg.type === 'multi_clipboards' && Array.isArray(msg.clipboards)) {
+      const textItem = msg.clipboards.find((c) => c && c.format === 0 && c.content?.length);
+      if (textItem) {
+        const text = this._decodeClipboardText(textItem);
+        if (text) this._handleRemoteClipboard(text);
       }
       return;
     }
@@ -3179,6 +3373,8 @@ class WebRemoteController {
       this._setDragLock(false);
     }
     clearTimeout(this._hudIdleTimer);
+    clearTimeout(this._clipPillTimer);
+    if (els.clipPill) els.clipPill.hidden = true;
     this._setMoreMenuOpen(false);
     this._closeDirectIme();
     this._closeDraftBar();

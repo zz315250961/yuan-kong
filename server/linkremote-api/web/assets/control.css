@@ -1277,6 +1277,34 @@ input:focus, select:focus, textarea:focus {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.clip-pill {
+  position: absolute;
+  top: calc(46px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 42;
+  max-width: 90vw;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(96, 165, 250, 0.65);
+  background: rgba(15, 26, 46, 0.96);
+  color: #dbeafe;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.clip-quick-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.clip-quick-row .btn {
+  flex: 1 1 0;
+}
 
 .dialog-tabs {
   display: grid;

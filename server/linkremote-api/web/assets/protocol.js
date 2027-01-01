@@ -489,6 +489,18 @@ function decodeSwitchDisplay(bytes) {
   return sd;
 }
 
+function decodeClipboardItem(bytes) {
+  let compress = false;
+  let content = null;
+  let format = 0;
+  for (const sf of readFields(bytes)) {
+    if (sf.num === 1) compress = sf.val !== 0n;
+    else if (sf.num === 2) content = sf.bytes;
+    else if (sf.num === 5) format = Number(sf.val);
+  }
+  return { compress, content, format };
+}
+
 export function decodeMessage(buf) {
   for (const f of readFields(buf)) {
     if (f.num === 3 && f.wire === 2) {
@@ -575,15 +587,16 @@ export function decodeMessage(buf) {
       return { type: 'cursor_id', id: f.val };
     }
     if (f.num === 16 && f.wire === 2) {
-      let compress = false;
-      let content = null;
-      let format = 0;
+      return { type: 'clipboard', ...decodeClipboardItem(f.bytes) };
+    }
+    if (f.num === 28 && f.wire === 2) {
+      const clipboards = [];
       for (const sf of readFields(f.bytes)) {
-        if (sf.num === 1) compress = sf.val !== 0n;
-        else if (sf.num === 2) content = sf.bytes;
-        else if (sf.num === 5) format = Number(sf.val);
+        if (sf.num === 1 && sf.wire === 2) {
+          clipboards.push(decodeClipboardItem(sf.bytes));
+        }
       }
-      return { type: 'clipboard', compress, content, format };
+      return { type: 'multi_clipboards', clipboards };
     }
     if (f.num === 19 && f.wire === 2) {
       let closeReason = '';
